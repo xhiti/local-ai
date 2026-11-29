@@ -1,195 +1,158 @@
-/**
- * useJSONExtractor.ts - Structured Data Extraction Hook
- * 
- * Extract structured JSON data from unstructured text.
- * Perfect for parsing emails, forms, and documents.
- * 
- * @xhiti/local-ai
- */
+import { useCallback } from "react";
+import type { JSONExtractOutput } from "../core/types";
+import { requireText, skillState } from "./state";
+import { useSkill, type SkillState, type UseSkillConfig } from "./useSkill";
 
-'use client';
+export type FieldType = "string" | "number" | "date";
 
-import { useMemo, useCallback } from 'react';
-import { useSkill } from './useSkill';
-import type {
-    JSONExtractInput,
-    JSONExtractOutput,
-    ModelTier,
-} from '../core/types';
-
-/**
- * Hook configuration
- */
-export interface UseJSONExtractorConfig {
-    /** Model tier to use */
-    tier?: ModelTier;
-    /** Auto-load model on mount */
-    autoLoad?: boolean;
-    /** Called on successful extraction */
-    onSuccess?: (result: JSONExtractOutput, input: JSONExtractInput) => void;
-    /** Called on error */
-    onError?: (error: Error, input: JSONExtractInput) => void;
+export interface FieldSpec {
+  /** Question asked of the text. Default: "What is the <field name>?" */
+  question?: string;
+  type?: FieldType;
 }
 
 /**
- * Hook return type
+ * Fields to extract: a list of names, or a map of name → type, question, or
+ * `FieldSpec`. A string value that is not a type name is used as the question.
  */
-export interface UseJSONExtractorReturn {
-    /** Extract structured data from text */
-    extract: <T extends Record<string, unknown>>(
-        text: string,
-        schema?: SchemaDefinition
-    ) => Promise<T>;
-    /** Extract with full result */
-    extractDetailed: (input: JSONExtractInput) => Promise<JSONExtractOutput>;
-    /** Extracted data */
-    data: Record<string, unknown> | null;
-    /** Confidence score */
-    confidence: number | null;
-    /** Missing fields */
-    missingFields: string[];
-    /** Loading state */
-    isLoading: boolean;
-    /** Progress percentage */
-    progress: number;
-    /** Status message */
-    status: string;
-    /** Error if any */
-    error: Error | null;
-    /** Reset state */
-    reset: () => void;
+export type SchemaDefinition = string[] | Record<string, FieldType | string | FieldSpec>;
+
+export interface UseJSONExtractorConfig extends UseSkillConfig<JSONExtractOutput> {
+  schema?: SchemaDefinition;
+  /** Answers scoring below this are reported as missing. Default: 0.1. */
+  minScore?: number;
 }
 
-/**
- * Schema definition for extraction
- */
-export type SchemaDefinition =
-    | Record<string, 'string' | 'number' | 'boolean' | 'date' | 'email' | 'phone'>
-    | string;
-
-/**
- * Validate input
- */
-function validateInput(input: JSONExtractInput): string | null {
-    if (!input.text || typeof input.text !== 'string') {
-        return 'Text is required';
-    }
-    if (!input.schema) {
-        return 'Schema is required';
-    }
-    return null;
+export interface UseJSONExtractorReturn extends SkillState {
+  extract: <T extends Record<string, unknown> = Record<string, unknown>>(
+    text: string,
+    schema?: SchemaDefinition,
+  ) => Promise<T>;
+  extractDetailed: <T extends Record<string, unknown> = Record<string, unknown>>(
+    text: string,
+    schema?: SchemaDefinition,
+  ) => Promise<JSONExtractOutput<T>>;
+  data: Record<string, unknown> | null;
+  confidence: number | null;
+  missingFields: string[] | null;
+  result: JSONExtractOutput | null;
 }
 
-/**
- * useJSONExtractor - Structured data extraction hook
- * 
- * Extract structured JSON data from unstructured text.
- * Perfect for parsing emails, forms, and documents.
- * 
- * @features
- * - Schema-based extraction
- * - Multiple data types
- * - Confidence scores
- * - Missing field detection
- * 
- * @example
- * ```tsx
- * function EmailParser() {
- *   const { extract, data, isLoading } = useJSONExtractor();
- * 
- *   const parseEmail = async (emailContent: string) => {
- *     const result = await extract(emailContent, {
- *       sender_name: 'string',
- *       sender_email: 'email',
- *       meeting_date: 'date',
- *       meeting_topic: 'string',
- *     });
- *     
- *     console.log(result);
- *     // { sender_name: 'John Doe', sender_email: 'john@example.com', ... }
- *   };
- * 
- *   return (
- *     <button onClick={() => parseEmail(emailText)}>
- *       Parse Email
- *     </button>
- *   );
- * }
- * ```
- */
-export function useJSONExtractor(
-    config: UseJSONExtractorConfig = {}
-): UseJSONExtractorReturn {
-    const {
-        tier,
-        autoLoad = false,
-        onSuccess,
-        onError,
-    } = config;
+const TYPES: readonly string[] = ["string", "number", "date"];
 
-    const skillConfig = useMemo(
-        () => ({
-            skillType: 'question-answering' as const,
-            tier,
-            autoLoad,
-            validateInput,
-            onSuccess,
-            onError,
-        }),
-        [tier, autoLoad, onSuccess, onError]
-    );
+const humanize = (key: string) =>
+  key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ")
+    .toLowerCase()
+    .trim();
 
-    const {
-        execute,
-        result,
-        isLoading,
-        progress,
-        status,
-        error,
-        reset,
-    } = useSkill<JSONExtractInput, JSONExtractOutput>(skillConfig);
-
-    /**
-     * Extract structured data from text
-     */
-    const extract = useCallback(
-        async <T extends Record<string, unknown>>(
-            text: string,
-            schema?: SchemaDefinition
-        ): Promise<T> => {
-            const input: JSONExtractInput = {
-                text,
-                schema: schema ?? 'Extract all relevant structured data',
-            };
-
-            const output = await execute(input);
-            return output.data as T;
-        },
-        [execute]
-    );
-
-    /**
-     * Extract with full result
-     */
-    const extractDetailed = useCallback(
-        async (input: JSONExtractInput): Promise<JSONExtractOutput> => {
-            return execute(input);
-        },
-        [execute]
-    );
-
+/** Normalise a schema into `[field, question, type]` tuples. */
+export function normalizeSchema(
+  schema: SchemaDefinition,
+): Array<{ field: string; question: string; type: FieldType }> {
+  const entries: Array<[string, FieldType | string | FieldSpec]> = Array.isArray(schema)
+    ? schema.map((f) => [f, "string"])
+    : Object.entries(schema);
+  return entries.map(([field, value]) => {
+    const spec: FieldSpec =
+      typeof value === "string"
+        ? TYPES.includes(value)
+          ? { type: value as FieldType }
+          : { question: value }
+        : value;
     return {
-        extract,
-        extractDetailed,
-        data: result?.data ?? null,
-        confidence: result?.confidence ?? null,
-        missingFields: result?.missingFields ?? [],
-        isLoading,
-        progress,
-        status,
-        error,
-        reset,
+      field,
+      question: spec.question ?? `What is the ${humanize(field)}?`,
+      type: spec.type ?? "string",
     };
+  });
 }
 
-export default useJSONExtractor;
+/** Coerce an extracted answer to its field type; `undefined` when it cannot be. */
+export function coerce(answer: string, type: FieldType): string | number | undefined {
+  const text = answer.trim().replace(/[.,;:]$/, "");
+  if (!text) return undefined;
+  if (type === "number") {
+    const match = text.replace(/(\d)[,\s](?=\d{3}\b)/g, "$1").match(/-?\d+(?:\.\d+)?/);
+    return match ? Number(match[0]) : undefined;
+  }
+  if (type === "date") {
+    // A date-only ISO string is a calendar date; Date.parse would read it as UTC midnight.
+    const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (iso) return iso[0];
+    const time = Date.parse(text);
+    if (Number.isNaN(time)) return undefined;
+    const d = new Date(time);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+  return text;
+}
+
+/**
+ * Pull structured fields out of free text with an extractive QA model:
+ * one question per field, answered from the text itself (never invented).
+ *
+ * @example
+ * const { extract } = useJSONExtractor();
+ * await extract(email, { name: 'string', company: 'string', budget: 'number' });
+ */
+export function useJSONExtractor(config: UseJSONExtractorConfig = {}): UseJSONExtractorReturn {
+  const { schema: defaultSchema, minScore = 0.1 } = config;
+  const skill = useSkill<JSONExtractOutput>("answer", config);
+  const { perform } = skill;
+  const schemaKey = defaultSchema ? JSON.stringify(defaultSchema) : "";
+
+  const extractDetailed = useCallback(
+    <T extends Record<string, unknown>>(text: string, schema?: SchemaDefinition) =>
+      perform(async (run) => {
+        requireText(text);
+        const resolved =
+          schema ?? (schemaKey ? (JSON.parse(schemaKey) as SchemaDefinition) : undefined);
+        if (!resolved) throw new TypeError("Pass a schema to extract() or the hook config");
+        const fields = normalizeSchema(resolved);
+        if (!fields.length) throw new TypeError("The schema has no fields");
+        const { answers } = await run<{ answers: Array<{ answer: string; score: number }> }>({
+          questions: fields.map((f) => f.question),
+          context: text,
+        });
+        const data: Record<string, unknown> = {};
+        const missingFields: string[] = [];
+        const scores: number[] = [];
+        fields.forEach((f, i) => {
+          const { answer, score } = answers[i];
+          const value = score >= minScore ? coerce(answer, f.type) : undefined;
+          if (value === undefined) {
+            data[f.field] = null;
+            missingFields.push(f.field);
+          } else {
+            data[f.field] = value;
+            scores.push(score);
+          }
+        });
+        return {
+          data,
+          confidence: scores.length ? scores.reduce((a, b) => a + b, 0) / scores.length : 0,
+          missingFields,
+        };
+      }) as Promise<JSONExtractOutput<T>>,
+    [perform, schemaKey, minScore],
+  );
+
+  const extract = useCallback(
+    async <T extends Record<string, unknown>>(text: string, schema?: SchemaDefinition) =>
+      (await extractDetailed<T>(text, schema)).data,
+    [extractDetailed],
+  );
+
+  return {
+    ...skillState(skill),
+    extract,
+    extractDetailed,
+    data: skill.result?.data ?? null,
+    confidence: skill.result?.confidence ?? null,
+    missingFields: skill.result?.missingFields ?? null,
+    result: skill.result,
+  };
+}

@@ -1,723 +1,245 @@
 /**
- * @xhiti/local-ai - Core Types
- * Privacy-first AI skills for React applications
- * 
- * @author xhiti
- * @version 0.1.0
+ * Public types shared by the provider, the hooks and the worker.
  */
 
-// ============================================================================
-// Model Tiers & Configuration
-// ============================================================================
+/** Model size/quality trade-off. Every skill ships a model for each tier. */
+export type ModelTier = "lite" | "standard" | "pro";
 
-/**
- * Model tier configuration for performance/accuracy tradeoff
- * - 'lite': Optimized for speed, ~20MB, works on old devices
- * - 'standard': Balanced performance, ~80MB, good for most use cases  
- * - 'pro': Maximum accuracy, ~200MB+, requires WebGPU
- */
-export type ModelTier = 'lite' | 'standard' | 'pro';
+/** Where inference runs. `webgpu` is used when available, `wasm` otherwise. */
+export type ExecutionBackend = "webgpu" | "wasm";
 
-/**
- * Execution backend for AI inference
- */
-export type ExecutionBackend = 'webgpu' | 'wasm' | 'cpu';
+/** ONNX weight precision, as understood by transformers.js. */
+export type ModelDtype = "fp32" | "fp16" | "q8" | "q4";
 
-/**
- * Device capability detection result
- */
-export interface DeviceCapabilities {
-    /** Whether WebGPU is available */
-    webgpu: boolean;
-    /** Whether WebAssembly SIMD is available */
-    wasmSimd: boolean;
-    /** Estimated device memory in GB */
-    estimatedMemory: number;
-    /** Number of logical CPU cores */
-    cpuCores: number;
-    /** Recommended backend based on detection */
-    recommendedBackend: ExecutionBackend;
-    /** Whether the device supports all features */
-    isSupported: boolean;
-    /** Detected GPU vendor if available */
-    gpuVendor?: string;
-}
-
-/**
- * Model configuration for the registry
- */
-export interface ModelConfig {
-    /** Unique identifier for the model */
-    id: string;
-    /** Human-readable name */
-    name: string;
-    /** Model description */
-    description?: string;
-    /** Hugging Face model ID */
-    hfModelId: string;
-    /** Model tier */
-    tier: ModelTier;
-    /** File size in bytes */
-    fileSize: number;
-    /** Required backend (undefined = any) */
-    requiredBackend?: ExecutionBackend;
-    /** Quantization level */
-    quantization?: 'q4' | 'q8' | 'fp16' | 'fp32';
-    /** Task type this model supports */
-    taskType: SkillType;
-    /** Whether this model is loaded */
-    isLoaded?: boolean;
-    /** Cache key for IndexedDB */
-    cacheKey: string;
-}
-
-// ============================================================================
-// Skill Types & Registry
-// ============================================================================
-
-/**
- * Available skill types in the registry
- */
+/** The skills this library ships. Each maps to one transformers.js task. */
 export type SkillType =
-    | 'summarization'
-    | 'translation'
-    | 'classification'
-    | 'embeddings'
-    | 'speech-recognition'
-    | 'text-to-speech'
-    | 'object-detection'
-    | 'image-classification'
-    | 'ocr'
-    | 'image-segmentation'
-    | 'zero-shot-classification'
-    | 'feature-extraction'
-    | 'fill-mask'
-    | 'question-answering'
-    | 'text-generation';
+  | "summarize"
+  | "translate"
+  | "embed"
+  | "transcribe"
+  | "speak"
+  | "detect"
+  | "ocr"
+  | "ocr-handwritten"
+  | "classify"
+  | "answer"
+  | "caption";
 
-/**
- * Base skill configuration
- */
-export interface SkillConfig<TInput = unknown, TOutput = unknown> {
-    /** Skill type identifier */
-    type: SkillType;
-    /** Skill name for display */
-    name: string;
-    /** Description of what the skill does */
-    description: string;
-    /** Model tier to use */
-    tier?: ModelTier;
-    /** Custom model ID override */
-    modelId?: string;
-    /** Execution options */
-    options?: SkillOptions;
-    /** Input validator */
-    validateInput?: (input: TInput) => boolean | string;
-    /** Output transformer */
-    transformOutput?: (output: unknown) => TOutput;
+/** transformers.js pipeline task names used by the skills. */
+export type PipelineTask =
+  | "summarization"
+  | "translation"
+  | "feature-extraction"
+  | "automatic-speech-recognition"
+  | "text-to-speech"
+  | "object-detection"
+  | "image-to-text"
+  | "zero-shot-classification"
+  | "question-answering";
+
+/** A concrete model the worker can load. */
+export interface ModelSpec {
+  /** Hugging Face repository, e.g. `Xenova/whisper-base`. */
+  model: string;
+  /** transformers.js pipeline task. */
+  task: PipelineTask;
+  /** Weight precision used on the WASM backend. */
+  dtype: ModelDtype;
+  /** Weight precision used on WebGPU. Defaults to `fp32`. */
+  webgpuDtype?: ModelDtype;
+  /** Force a backend (some architectures are unreliable on WebGPU). */
+  device?: ExecutionBackend;
+  /** Approximate download size in MB for the chosen precision. */
+  sizeMB: number;
+  /** Extra pipeline-call options merged into every run (e.g. speaker embeddings). */
+  runOptions?: Record<string, unknown>;
 }
 
-/**
- * Skill execution options
- */
-export interface SkillOptions {
-    /** Maximum execution time in ms */
-    timeout?: number;
-    /** Whether to cache results */
-    cacheResults?: boolean;
-    /** Cache TTL in seconds */
-    cacheTTL?: number;
-    /** Progress callback interval in ms */
-    progressInterval?: number;
-    /** Custom model parameters */
-    modelParams?: Record<string, unknown>;
+/** Detected capabilities of the current device. */
+export interface DeviceCapabilities {
+  webgpu: boolean;
+  /** WebGPU adapter supports `shader-f16`. */
+  webgpuF16: boolean;
+  wasm: boolean;
+  /** `navigator.deviceMemory` in GB, when the browser exposes it. */
+  memoryGB: number | null;
+  cpuCores: number;
+  recommendedBackend: ExecutionBackend;
+  recommendedTier: ModelTier;
 }
 
-/**
- * Skill state returned by useSkill
- */
-export interface SkillState<TOutput = unknown> {
-    /** Execution result */
-    result: TOutput | null;
-    /** Whether the skill is currently executing */
-    isLoading: boolean;
-    /** Download/loading progress (0-100) */
-    progress: number;
-    /** Current status message */
-    status: SkillStatus;
-    /** Error if any occurred */
-    error: Error | null;
-    /** Execution time in ms */
-    executionTime?: number;
-    /** Whether the model is cached */
-    isCached: boolean;
-    /** Estimated time remaining in seconds */
-    estimatedTimeRemaining?: number;
-}
-
-/**
- * Skill execution status
- */
+/** Lifecycle of a skill as seen by a hook. */
 export type SkillStatus =
-    | 'idle'
-    | 'checking-cache'
-    | 'downloading'
-    | 'loading'
-    | 'ready'
-    | 'executing'
-    | 'success'
-    | 'error';
+  "idle" | "downloading" | "loading" | "ready" | "running" | "success" | "error";
 
-/**
- * Skill execute function signature
- */
-export type SkillExecuteFn<TInput, TOutput> = (
-    input: TInput,
-    options?: SkillOptions
-) => Promise<TOutput>;
-
-// ============================================================================
-// Worker Communication Protocol
-// ============================================================================
-
-/**
- * Message types for worker communication
- */
-export type WorkerMessageType =
-    | 'init'
-    | 'load-model'
-    | 'execute'
-    | 'abort'
-    | 'status'
-    | 'cache-check'
-    | 'cache-clear'
-    | 'dispose';
-
-/**
- * Base worker message structure
- */
-export interface WorkerMessage<T = unknown> {
-    /** Unique message ID for response correlation */
-    id: string;
-    /** Message type */
-    type: WorkerMessageType;
-    /** Payload data */
-    payload: T;
-    /** Timestamp */
-    timestamp: number;
+/** Aggregated model download progress. */
+export interface LoadProgress {
+  /** 0–100 across every file of the model. */
+  progress: number;
+  status: "downloading" | "loading" | "ready";
+  loaded: number;
+  total: number;
+  /** File currently being fetched. */
+  file?: string;
 }
 
-/**
- * Worker response structure
- */
-export interface WorkerResponse<T = unknown> {
-    /** Correlation ID from original message */
-    id: string;
-    /** Whether the operation succeeded */
-    success: boolean;
-    /** Result data */
-    data?: T;
-    /** Error message if failed */
-    error?: string;
-    /** Execution metadata */
-    meta?: ResponseMetadata;
-}
-
-/**
- * Response metadata
- */
-export interface ResponseMetadata {
-    /** Execution time in ms */
-    executionTime: number;
-    /** Backend used */
-    backend: ExecutionBackend;
-    /** Memory used in MB */
-    memoryUsed?: number;
-    /** Model ID used */
-    modelId: string;
-    /** Whether result was from cache */
-    fromCache?: boolean;
-}
-
-/**
- * Progress update from worker
- */
-export interface ProgressUpdate {
-    /** Message ID this progress relates to */
-    id: string;
-    /** Current progress (0-100) */
-    progress: number;
-    /** Current status */
-    status: SkillStatus;
-    /** Human-readable status message */
-    message: string;
-    /** Bytes loaded (for downloads) */
-    loaded?: number;
-    /** Total bytes */
-    total?: number;
-    /** Estimated time remaining in seconds */
-    eta?: number;
-}
-
-// ============================================================================
-// Specific Skill Interfaces
-// ============================================================================
-
-/**
- * Summarization skill input
- */
-export interface SummarizeInput {
-    /** Text to summarize */
-    text: string;
-    /** Maximum length of summary */
-    maxLength?: number;
-    /** Minimum length of summary */
-    minLength?: number;
-    /** Whether to return multiple summaries */
-    numSummaries?: number;
-}
-
-/**
- * Summarization skill output
- */
-export interface SummarizeOutput {
-    /** Summary text */
-    summary: string;
-    /** Original text length */
-    originalLength: number;
-    /** Summary length */
-    summaryLength: number;
-    /** Compression ratio */
-    compressionRatio: number;
-}
-
-/**
- * Translation skill input
- */
-export interface TranslateInput {
-    /** Text to translate */
-    text: string;
-    /** Source language code (auto-detect if not provided) */
-    sourceLang?: string;
-    /** Target language code */
-    targetLang: string;
-}
-
-/**
- * Translation skill output
- */
-export interface TranslateOutput {
-    /** Translated text */
-    translation: string;
-    /** Detected source language */
-    detectedSourceLang?: string;
-    /** Confidence score */
-    confidence?: number;
-}
-
-/**
- * Semantic search input
- */
-export interface SemanticSearchInput {
-    /** Search query */
-    query: string;
-    /** JSON array to search through */
-    documents: Array<Record<string, unknown>>;
-    /** Number of results to return */
-    topK?: number;
-    /** Fields to search in documents */
-    searchFields?: string[];
-    /** Minimum similarity threshold (0-1) */
-    threshold?: number;
-}
-
-/**
- * Semantic search result item
- */
-export interface SemanticSearchResult {
-    /** Matching document */
-    document: Record<string, unknown>;
-    /** Similarity score (0-1) */
-    score: number;
-    /** Index in original array */
-    index: number;
-}
-
-/**
- * Semantic search output
- */
-export interface SemanticSearchOutput {
-    /** Search results sorted by relevance */
-    results: SemanticSearchResult[];
-    /** Query embedding vector */
-    queryEmbedding?: number[];
-    /** Total documents searched */
-    totalDocuments: number;
-    /** Search execution time in ms */
-    searchTime: number;
-}
-
-/**
- * Speech recognition input
- */
-export interface TranscribeInput {
-    /** Audio data (base64 or ArrayBuffer) */
-    audio: string | ArrayBuffer;
-    /** Language code (auto-detect if not provided) */
-    language?: string;
-    /** Whether to remove filler words */
-    removeFillers?: boolean;
-    /** Whether to add punctuation */
-    addPunctuation?: boolean;
-    /** Whether to enable word-level timestamps */
-    wordTimestamps?: boolean;
-}
-
-/**
- * Speech recognition output
- */
-export interface TranscribeOutput {
-    /** Transcribed text */
-    text: string;
-    /** Detected language */
-    detectedLanguage?: string;
-    /** Language confidence */
-    languageConfidence?: number;
-    /** Word-level timestamps */
-    words?: Array<{
-        word: string;
-        start: number;
-        end: number;
-        confidence: number;
-    }>;
-    /** Segments with timestamps */
-    segments?: Array<{
-        text: string;
-        start: number;
-        end: number;
-    }>;
-    /** Whether filler words were removed */
-    fillersRemoved?: boolean;
-}
-
-/**
- * Text-to-speech input
- */
-export interface TTSInput {
-    /** Text to synthesize */
-    text: string;
-    /** Voice ID or name */
-    voice?: string;
-    /** Speech rate (0.5-2.0) */
-    rate?: number;
-    /** Pitch adjustment */
-    pitch?: number;
-    /** Output format */
-    format?: 'wav' | 'mp3' | 'ogg';
-}
-
-/**
- * Text-to-speech output
- */
-export interface TTSOutput {
-    /** Audio data as ArrayBuffer */
-    audio: ArrayBuffer;
-    /** Audio duration in seconds */
-    duration: number;
-    /** Sample rate */
-    sampleRate: number;
-    /** MIME type */
-    mimeType: string;
-}
-
-/**
- * Object detection input
- */
-export interface ObjectDetectionInput {
-    /** Image data (base64, URL, or ArrayBuffer) */
-    image: string | ArrayBuffer | Blob;
-    /** Confidence threshold (0-1) */
-    threshold?: number;
-    /** Whether to return bounding boxes */
-    returnBoundingBoxes?: boolean;
-}
-
-/**
- * Detected object
- */
-export interface DetectedObject {
-    /** Object label */
-    label: string;
-    /** Confidence score */
-    confidence: number;
-    /** Bounding box */
-    box: {
-        x: number;
-        y: number;
-        width: number;
-        height: number;
-    };
-    /** Object ID for tracking */
-    id?: string;
-}
-
-/**
- * Object detection output
- */
-export interface ObjectDetectionOutput {
-    /** Detected objects */
-    objects: DetectedObject[];
-    /** Processing time in ms */
-    processingTime: number;
-    /** Image dimensions */
-    imageDimensions: {
-        width: number;
-        height: number;
-    };
-}
-
-/**
- * OCR input
- */
-export interface OCRInput {
-    /** Image data */
-    image: string | ArrayBuffer | Blob;
-    /** Language hint */
-    language?: string;
-    /** Whether to return bounding boxes */
-    returnBoundingBoxes?: boolean;
-}
-
-/**
- * OCR output
- */
-export interface OCROutput {
-    /** Extracted text */
-    text: string;
-    /** Detected blocks */
-    blocks: Array<{
-        text: string;
-        confidence: number;
-        box: {
-            x: number;
-            y: number;
-            width: number;
-            height: number;
-        };
-    }>;
-    /** Detected language */
-    detectedLanguage?: string;
-}
-
-/**
- * Smart crop input
- */
-export interface SmartCropInput {
-    /** Image data */
-    image: string | ArrayBuffer | Blob;
-    /** Target aspect ratio */
-    aspectRatio?: number;
-    /** Target width */
-    width?: number;
-    /** Target height */
-    height?: number;
-}
-
-/**
- * Smart crop output
- */
-export interface SmartCropOutput {
-    /** Crop coordinates */
-    crop: {
-        x: number;
-        y: number;
-        width: number;
-        height: number;
-    };
-    /** Detected subject */
-    subject?: DetectedObject;
-    /** Confidence of crop */
-    confidence: number;
-}
-
-/**
- * Image privacy (face/license plate detection) input
- */
-export interface ImagePrivacyInput {
-    /** Image data */
-    image: string | ArrayBuffer | Blob;
-    /** Types of content to blur */
-    blurTypes?: Array<'face' | 'license-plate' | 'text' | 'qrcode'>;
-    /** Blur intensity (1-20) */
-    blurIntensity?: number;
-}
-
-/**
- * Image privacy output
- */
-export interface ImagePrivacyOutput {
-    /** Processed image (base64) */
-    processedImage: string;
-    /** Detected sensitive regions */
-    detectedRegions: Array<{
-        type: string;
-        confidence: number;
-        box: {
-            x: number;
-            y: number;
-            width: number;
-            height: number;
-        };
-    }>;
-    /** Whether any content was blurred */
-    wasProcessed: boolean;
-}
-
-/**
- * Classification input
- */
-export interface ClassifyInput {
-    /** Text to classify */
-    text: string;
-    /** Possible categories */
-    categories: string[];
-    /** Whether to return scores for all categories */
-    returnAllScores?: boolean;
-}
-
-/**
- * Classification output
- */
-export interface ClassifyOutput {
-    /** Predicted category */
-    category: string;
-    /** Confidence score */
-    confidence: number;
-    /** Scores for all categories */
-    allScores?: Array<{
-        category: string;
-        score: number;
-    }>;
-}
-
-/**
- * JSON extraction input
- */
-export interface JSONExtractInput {
-    /** Text to extract from */
-    text: string;
-    /** Expected schema (JSON schema or description) */
-    schema: Record<string, unknown> | string;
-}
-
-/**
- * JSON extraction output
- */
-export interface JSONExtractOutput {
-    /** Extracted structured data */
-    data: Record<string, unknown>;
-    /** Confidence of extraction */
-    confidence: number;
-    /** Fields that could not be extracted */
-    missingFields?: string[];
-}
-
-// ============================================================================
-// Provider & Context Types
-// ============================================================================
-
-/**
- * Global AI state
- */
-export interface AIState {
-    /** Whether the provider is initialized */
-    isInitialized: boolean;
-    /** Whether initialization is in progress */
-    isInitializing: boolean;
-    /** Device capabilities */
-    capabilities: DeviceCapabilities | null;
-    /** Current backend being used */
-    currentBackend: ExecutionBackend;
-    /** Loaded models */
-    loadedModels: Map<string, ModelConfig>;
-    /** Currently loading models */
-    loadingModels: Set<string>;
-    /** Total memory used by models in MB */
-    memoryUsage: number;
-    /** Error state */
-    error: Error | null;
-}
-
-/**
- * Provider configuration
- */
+/** Provider configuration. */
 export interface LocalAIProviderConfig {
-    /** Default model tier */
-    defaultTier?: ModelTier;
-    /** Preferred backend (auto-detected if not provided) */
-    preferredBackend?: ExecutionBackend;
-    /** Maximum memory to use in MB */
-    maxMemoryMB?: number;
-    /** Whether to enable debug logging */
-    debug?: boolean;
-    /** Whether to preload default models */
-    preloadModels?: SkillType[];
-    /** Custom model configurations */
-    modelOverrides?: Partial<Record<SkillType, ModelConfig>>;
-    /** Cache configuration */
-    cacheConfig?: CacheConfig;
+  /** Tier used when a hook does not ask for one. Default: `standard`. */
+  defaultTier?: ModelTier;
+  /** Backend to use. Default: `auto` (WebGPU when available). */
+  backend?: ExecutionBackend | "auto";
+  /** Replace the model used for a skill (any tier) — e.g. a multilingual embedder. */
+  models?: Partial<Record<SkillType, Partial<ModelSpec>>>;
+  /** Skills to download as soon as the provider mounts. */
+  preload?: SkillType[];
+  /**
+   * Custom worker factory. Only needed when your bundler cannot resolve the
+   * package's worker (see README → Bundlers).
+   */
+  createWorker?: () => Worker;
+  /** Log worker traffic to the console. */
+  debug?: boolean;
 }
 
-/**
- * Cache configuration
- */
-export interface CacheConfig {
-    /** Whether caching is enabled */
-    enabled: boolean;
-    /** Cache name in IndexedDB */
-    name?: string;
-    /** Maximum cache size in MB */
-    maxSizeMB?: number;
-    /** Cache version for invalidation */
-    version?: number;
+// ---------------------------------------------------------------------------
+// Skill I/O
+// ---------------------------------------------------------------------------
+
+/** Anything an image skill accepts. */
+export type ImageInput =
+  | string
+  | Blob
+  | ArrayBuffer
+  | HTMLImageElement
+  | HTMLCanvasElement
+  | HTMLVideoElement
+  | ImageBitmap
+  | OffscreenCanvas;
+
+/** Anything an audio skill accepts. */
+export type AudioInput = string | Blob | ArrayBuffer | AudioBuffer | Float32Array;
+
+export interface BoundingBox {
+  xmin: number;
+  ymin: number;
+  xmax: number;
+  ymax: number;
 }
 
-// ============================================================================
-// Utility Types
-// ============================================================================
+export interface SummarizeInput {
+  text: string;
+  maxLength?: number;
+  minLength?: number;
+}
+export interface SummarizeOutput {
+  summary: string;
+  originalLength: number;
+  summaryLength: number;
+  compressionRatio: number;
+}
 
-/**
- * Extract input type from skill config
- */
-export type SkillInput<T extends SkillConfig> = T extends SkillConfig<infer I>
-    ? I
-    : never;
+export interface TranslateInput {
+  text: string;
+  /** NLLB-200 code, e.g. `fra_Latn`. See `LANGUAGE_CODES`. */
+  targetLang: string;
+  /** NLLB-200 code. Default: `eng_Latn`. */
+  sourceLang?: string;
+}
+export interface TranslateOutput {
+  translation: string;
+  sourceLang: string;
+  targetLang: string;
+}
 
-/**
- * Extract output type from skill config
- */
-export type SkillOutput<T extends SkillConfig> = T extends SkillConfig<
-    unknown,
-    infer O
->
-    ? O
-    : never;
+export interface EmbedInput {
+  text: string | string[];
+}
+export interface EmbedOutput {
+  embeddings: number[][];
+}
 
-/**
- * Make all properties optional recursively
- */
-export type DeepPartial<T> = {
-    [P in keyof T]?: T[P] extends object ? DeepPartial<T[P]> : T[P];
-};
+export interface SemanticSearchResult<T = Record<string, unknown>> {
+  document: T;
+  score: number;
+  index: number;
+}
+export interface SemanticSearchOutput<T = Record<string, unknown>> {
+  results: SemanticSearchResult<T>[];
+  totalDocuments: number;
+  searchTime: number;
+}
 
-/**
- * Type-safe event callback
- */
-export type EventCallback<T = void> = (data: T) => void;
+export interface TranscribeChunk {
+  text: string;
+  timestamp: [number, number | null];
+}
+export interface TranscribeOutput {
+  text: string;
+  chunks?: TranscribeChunk[];
+  duration: number;
+}
 
-/**
- * Subscription returned by event listeners
- */
-export interface Subscription {
-    unsubscribe: () => void;
+export interface SpeakOutput {
+  /** WAV-encoded audio. */
+  audio: Blob;
+  sampleRate: number;
+  duration: number;
+}
+
+export interface DetectedObject {
+  label: string;
+  score: number;
+  box: BoundingBox;
+}
+export interface ObjectDetectionOutput {
+  objects: DetectedObject[];
+  width: number;
+  height: number;
+  processingTime: number;
+}
+
+export interface OCROutput {
+  text: string;
+}
+
+export interface CaptionOutput {
+  text: string;
+}
+
+export interface ClassifyOutput {
+  category: string;
+  confidence: number;
+  allScores: Array<{ category: string; score: number }>;
+}
+
+export interface AnswerOutput {
+  answer: string;
+  score: number;
+}
+
+export interface SmartCropOutput {
+  crop: { x: number; y: number; width: number; height: number };
+  /** Label of the subject the crop is centred on, if one was found. */
+  subject?: string;
+  confidence: number;
+}
+
+export interface PrivacyRegion {
+  label: string;
+  score: number;
+  box: BoundingBox;
+}
+export interface ImagePrivacyOutput {
+  /** PNG data URL of the processed image. */
+  processedImage: string;
+  detectedRegions: PrivacyRegion[];
+  wasProcessed: boolean;
+}
+
+export interface JSONExtractOutput<T = Record<string, unknown>> {
+  data: T;
+  /** Mean score of the fields that were found. */
+  confidence: number;
+  missingFields: string[];
 }

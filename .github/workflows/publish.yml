@@ -1,0 +1,160 @@
+# Publish to npm — Runs when code is pushed/merged to `production`
+#
+# Workflow:
+#   1. development → staging (PR + merge for testing)
+#   2. staging → production (PR + merge to release)
+#   3. This workflow triggers on production push → publishes to npm
+#
+# npm credentials, either:
+#   - Trusted Publishing (recommended, no secret): on npmjs.com open the package →
+#     Settings → Trusted Publisher → GitHub Actions, repository xhiti/local-ai,
+#     workflow publish.yml
+#   - or a repository secret NPM_TOKEN: a granular access token with read and
+#     write access to @xhiti/local-ai (https://www.npmjs.com/settings/~/tokens)
+#
+# A 404 on "PUT https://registry.npmjs.org/@xhiti%2flocal-ai" means neither
+# is set up: npm answers unauthorised publishes with 404.
+
+name: Publish to npm
+
+on:
+  push:
+    branches: [production]
+  # Lets you re-run a release from the Actions tab, e.g. after fixing npm credentials.
+  workflow_dispatch:
+
+# Prevent concurrent publishes
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  # ── Step 1: Validate before publishing ──
+  validate:
+    name: Validate Package
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Typecheck, format, test and build
+        run: npm run check
+
+      - name: Verify dist output
+        run: |
+          for f in index.js index.d.ts worker.js; do
+            test -f "dist/$f" || { echo "Missing dist/$f"; exit 1; }
+          done
+          head -c 13 dist/index.js | grep -q '"use client"' || { echo "dist/index.js is missing \"use client\""; exit 1; }
+
+  # ── Step 2: Publish to npm ──
+  publish:
+    name: Publish to npm
+    needs: validate
+    # Manual runs from another branch must never publish.
+    if: github.ref == 'refs/heads/production'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          # Trusted Publishing needs Node 22.14+ and npm 11.5.1+.
+          node-version: 22
+          registry-url: "https://registry.npmjs.org"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      # Trusted Publishing needs npm 11.5.1 or newer.
+      - name: Update npm
+        run: npm install -g npm@^11.5.1
+
+      - name: Build package
+        run: npm run build
+
+      - name: Get package version
+        id: pkg
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "📦 Publishing version: $VERSION"
+
+      - name: Check if version already published
+        id: check
+        run: |
+          CURRENT=${{ steps.pkg.outputs.version }}
+          # Ask for this exact version: `npm view <pkg> version` only reports `latest`.
+          PUBLISHED=$(npm view "@xhiti/local-ai@$CURRENT" version 2>/dev/null || true)
+          if [ "$PUBLISHED" = "$CURRENT" ]; then
+            echo "⚠️ Version $CURRENT already published — skipping"
+            echo "skip=true" >> $GITHUB_OUTPUT
+          else
+            echo "🚀 New version $CURRENT will be published"
+            echo "skip=false" >> $GITHUB_OUTPUT
+          fi
+
+      # --ignore-scripts: prepublishOnly would re-run the whole check suite.
+      - name: Publish to npm
+        if: steps.check.outputs.skip != 'true'
+        run: npm publish --provenance --access public --ignore-scripts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      # Tag and release also run when the version was already on npm, so a re-run
+      # recovers from a failure after publishing. They never run after a failed publish.
+      - name: Create Git tag
+        run: |
+          VERSION=${{ steps.pkg.outputs.version }}
+          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" > /dev/null; then
+            echo "Tag v$VERSION already exists"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -a "v$VERSION" -m "Release v$VERSION"
+          git push origin "v$VERSION"
+
+      - name: Check for an existing GitHub release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "v${{ steps.pkg.outputs.version }}" > /dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create GitHub Release
+        if: steps.release.outputs.exists != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.pkg.outputs.version }}
+          name: v${{ steps.pkg.outputs.version }}
+          body: |
+            Published to npm as [`@xhiti/local-ai@${{ steps.pkg.outputs.version }}`](https://www.npmjs.com/package/@xhiti/local-ai/v/${{ steps.pkg.outputs.version }}).
+
+            ```bash
+            npm install @xhiti/local-ai@${{ steps.pkg.outputs.version }}
+            ```
+
+            See [CHANGELOG.md](https://github.com/xhiti/local-ai/blob/production/CHANGELOG.md) for what changed.
