@@ -1,7 +1,8 @@
 # local-ai
 
 **On-device AI for React.** Summarise, translate, transcribe, speak, search, classify, extract and
-see — in the browser, with no backend, no API keys and nothing leaving the user's device.
+see — in the browser, with no backend and no API keys. After a one-time model download, the
+user's text, audio and images are processed on their device and never sent to a server.
 
 [![npm](https://img.shields.io/npm/v/@xhiti/local-ai.svg)](https://www.npmjs.com/package/@xhiti/local-ai)
 [![CI](https://github.com/xhiti/local-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/xhiti/local-ai/actions/workflows/ci.yml)
@@ -9,6 +10,8 @@ see — in the browser, with no backend, no API keys and nothing leaving the use
 
 ```tsx
 import { LocalAIProvider, useSummarize } from "@xhiti/local-ai";
+
+const article = "Paste or load a long article here…";
 
 export default function App() {
   return (
@@ -139,8 +142,9 @@ const lead = await extract(emailBody, {
 // { name: "Ana Hoxha", company: "Zeta", budget: 12500, deadline: "2026-03-01", goal: … }
 ```
 
-One question is asked per field and answered by an extractive QA model, so values are always
-spans of the original text — never invented. Fields the model is not confident about are `null`
+One question is asked per field and answered by an extractive QA model, so every answer is a span
+of the original text — never invented. `number` fields are parsed from that span (`"$12,500"` →
+`12500`) and `date` fields normalised to `YYYY-MM-DD`; `string` fields are returned as found. Fields the model is not confident about are `null`
 and listed in `missingFields`.
 
 ### Transcribe
@@ -164,7 +168,7 @@ Long recordings are processed in 30-second chunks. Pass `language` to skip detec
 
 ```tsx
 const { speakAndPlay, stop, isPlaying, audio } = useLocalTTS();
-await speakAndPlay("Your order has shipped.");
+await speakAndPlay("Your order has shipped."); // resolves when playback ends or stop() is called
 // `audio` is a WAV Blob you can download or upload
 ```
 
@@ -245,8 +249,8 @@ All models are published under the [`Xenova`](https://huggingface.co/Xenova) org
 `MODEL_REGISTRY` exports the full table; `detectDeviceCapabilities()` returns a
 `recommendedTier` for the current device.
 
-On WebGPU, weights load in fp32 (fast on GPU); on WebAssembly, quantised q8 weights are used where
-listed. Text-to-speech and translation always run on WebAssembly, where those architectures are
+On WebGPU, weights load in fp32 unless a model sets `webgpuDtype`; on WebAssembly, each tier's
+listed precision (mostly q8) is used. Text-to-speech and translation always run on WebAssembly, where those architectures are
 reliable. NLLB-200 600M is the largest translation model that fits a browser tab, so all three
 translation tiers share it.
 
@@ -295,8 +299,10 @@ React hooks ──► LocalAIEngine ──► WorkerBridge ══ postMessage �
                   snapshot store)     abort, crash handling)          per skill)
 ```
 
-- **Off the main thread.** Inference runs in one module worker; the UI never blocks. Audio
-  samples and generated WAV files are transferred, not copied.
+- **Inference off the main thread.** Models load and run in one module worker. Media preparation
+  stays on the main thread: decoding and resampling audio, encoding `<img>`/`<video>`/`<canvas>`
+  inputs, and the canvas work of `useImagePrivacy` and `cropImage`. For very large files,
+  downscale first. Audio samples and generated WAV files are transferred, not copied.
 - **One copy per model.** Loads are de-duplicated by model, precision and device: two hooks, or two
   tiers that share weights, use a single instance.
 - **Honest progress.** Download progress is aggregated across every file of a model, so the bar
@@ -316,7 +322,8 @@ React hooks ──► LocalAIEngine ──► WorkerBridge ══ postMessage �
   totals, labels, serial numbers); it is not a full-page document scanner.
 - `useImagePrivacy` redacts whole detected objects. There is no dedicated face or licence-plate
   detector, so `person` blurs the person, not just the face.
-- Text inputs are limited to 50,000 characters and `useClassify` to 50 categories (each category
+- Each text input (including every document embedded by `useSemanticSearch`) is limited to
+  50,000 characters, text-to-speech to 10,000, and `useClassify` to 50 categories (each category
   is one model pass).
 - Text-to-speech voices are English. Captions and alt text are drafts — review them before
   publishing.

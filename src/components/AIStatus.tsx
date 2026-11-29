@@ -85,6 +85,7 @@ export function AIStatus({ detailed = false, className, style }: AIStatusProps) 
                 <span
                   style={styles.bar}
                   role="progressbar"
+                  aria-label={`${m.skill} ${m.tier} model download`}
                   aria-valuenow={pct}
                   aria-valuemin={0}
                   aria-valuemax={100}

@@ -3,7 +3,7 @@ import { computeSmartCrop, padBox } from "../core/geometry";
 import { toDrawable, toImagePayload } from "../core/media";
 import type { ImageInput, ObjectDetectionOutput, SmartCropOutput } from "../core/types";
 import { skillState } from "./state";
-import { useSkill, type SkillState, type UseSkillConfig } from "./useSkill";
+import { useSkill, type RunFn, type SkillState, type UseSkillConfig } from "./useSkill";
 
 export interface CropOptions {
   /** Width / height of the crop. Default: the hook's `defaultAspectRatio` (1). */
@@ -37,37 +37,49 @@ export function useSmartCrop(config: UseSmartCropConfig = {}): UseSmartCropRetur
   const skill = useSkill<SmartCropOutput>("detect", config);
   const { perform } = skill;
 
+  const findCrop = useCallback(
+    async (run: RunFn, payload: Blob | string, options: CropOptions) => {
+      const out = await run<ObjectDetectionOutput>({ image: payload, threshold: 0.6 });
+      const objects = out.objects.map((o) => ({ ...o, box: padBox(o.box, 0.1) }));
+      return computeSmartCrop(
+        objects,
+        out.width,
+        out.height,
+        options.aspectRatio ?? defaultAspectRatio,
+        options.preferLabels,
+      );
+    },
+    [defaultAspectRatio],
+  );
+
   const getCrop = useCallback(
     (image: ImageInput, options: CropOptions = {}) =>
-      perform(async (run) => {
-        const out = await run<ObjectDetectionOutput>({
-          image: await toImagePayload(image),
-          threshold: 0.6,
-        });
-        const objects = out.objects.map((o) => ({ ...o, box: padBox(o.box, 0.1) }));
-        return computeSmartCrop(
-          objects,
-          out.width,
-          out.height,
-          options.aspectRatio ?? defaultAspectRatio,
-          options.preferLabels,
-        );
-      }),
-    [perform, defaultAspectRatio],
+      perform(async (run) => findCrop(run, await toImagePayload(image), options)),
+    [perform, findCrop],
   );
 
   const cropImage = useCallback(
     async (image: ImageInput, options: CropOptions & { outputWidth?: number } = {}) => {
-      const { crop } = await getCrop(image, options);
-      const drawable = await toDrawable(image);
-      try {
-        const scale = options.outputWidth ? options.outputWidth / crop.width : 1;
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.round(crop.width * scale);
-        canvas.height = Math.round(crop.height * scale);
-        canvas
-          .getContext("2d")!
-          .drawImage(
+      const { outputWidth } = options;
+      if (outputWidth !== undefined && !(Number.isFinite(outputWidth) && outputWidth > 0)) {
+        throw new RangeError("outputWidth must be a positive number");
+      }
+      let dataUrl = "";
+      // One snapshot is used for detection and drawing, so a playing video
+      // cannot move between the two; failures surface through the hook state.
+      await perform(async (run) => {
+        const payload = await toImagePayload(image);
+        const result = await findCrop(run, payload, options);
+        const { crop } = result;
+        const drawable = await toDrawable(payload);
+        try {
+          const scale = outputWidth ? outputWidth / crop.width : 1;
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.max(1, Math.round(crop.width * scale));
+          canvas.height = Math.max(1, Math.round(crop.height * scale));
+          const ctx = canvas.getContext("2d");
+          if (!ctx) throw new Error("Canvas 2D is not available");
+          ctx.drawImage(
             drawable.source,
             crop.x,
             crop.y,
@@ -78,12 +90,15 @@ export function useSmartCrop(config: UseSmartCropConfig = {}): UseSmartCropRetur
             canvas.width,
             canvas.height,
           );
-        return canvas.toDataURL("image/png");
-      } finally {
-        drawable.release();
-      }
+          dataUrl = canvas.toDataURL("image/png");
+        } finally {
+          drawable.release();
+        }
+        return result;
+      });
+      return dataUrl;
     },
-    [getCrop],
+    [perform, findCrop],
   );
 
   return { ...skillState(skill), getCrop, cropImage, crop: skill.result, result: skill.result };

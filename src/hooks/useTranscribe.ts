@@ -52,6 +52,7 @@ export function useTranscribe(config: UseTranscribeConfig = {}): UseTranscribeRe
   const recorder = useRef<MediaRecorder | null>(null);
   const [isRecording, setIsRecording] = useState(false);
   const mounted = useRef(true);
+  const starting = useRef(false);
 
   const transcribeDetailed = useCallback(
     (audio: AudioInput, options?: TranscribeOptions) =>
@@ -89,8 +90,19 @@ export function useTranscribe(config: UseTranscribeConfig = {}): UseTranscribeRe
     async (maxDurationMs = 10_000, options?: TranscribeOptions) => {
       if (!navigator.mediaDevices?.getUserMedia)
         throw new Error("Microphone access is not available");
-      if (recorder.current) throw new Error("Already recording");
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (recorder.current || starting.current) throw new Error("Already recording");
+      starting.current = true;
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      } finally {
+        starting.current = false;
+      }
+      if (!mounted.current) {
+        // Permission resolved after unmount: release the microphone, record nothing.
+        stream.getTracks().forEach((t) => t.stop());
+        throw new DOMException("The component unmounted", "AbortError");
+      }
       const release = () => {
         stream.getTracks().forEach((t) => t.stop());
         recorder.current = null;

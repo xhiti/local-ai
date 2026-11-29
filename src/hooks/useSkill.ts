@@ -52,6 +52,17 @@ export interface PerformFn<TResult> {
   ): Promise<R>;
 }
 
+/** Run a user callback without letting its exceptions change the call's outcome. */
+function notify(callback: () => void) {
+  try {
+    callback();
+  } catch (error) {
+    queueMicrotask(() => {
+      throw error;
+    });
+  }
+}
+
 const isAbort = (error: unknown) => error instanceof Error && error.name === "AbortError";
 
 /** Building block for every skill hook; usable directly for custom skills. */
@@ -103,18 +114,10 @@ export function useSkill<TResult>(
           onProgress: (p) => callbacks.current.onProgress?.(p),
         });
 
+      let value: unknown;
       try {
-        const value = await task(run, ac.signal);
+        value = await task(run, ac.signal);
         ac.signal.throwIfAborted?.();
-        if (current()) {
-          setSettled("success");
-          setRunning(false);
-          if (!options?.keepResult) {
-            setResult(value as TResult);
-            callbacks.current.onSuccess?.(value as TResult);
-          }
-        }
-        return value;
       } catch (raw) {
         const err = raw instanceof Error ? raw : new Error(String(raw));
         if (current()) {
@@ -122,11 +125,20 @@ export function useSkill<TResult>(
           if (!isAbort(err)) {
             setError(err);
             setSettled("error");
-            callbacks.current.onError?.(err);
+            notify(() => callbacks.current.onError?.(err));
           }
         }
         throw err;
       }
+      if (current()) {
+        setSettled("success");
+        setRunning(false);
+        if (!options?.keepResult) {
+          setResult(value as TResult);
+          notify(() => callbacks.current.onSuccess?.(value as TResult));
+        }
+      }
+      return value;
     },
     [engine, skill, tier],
   ) as PerformFn<TResult>;

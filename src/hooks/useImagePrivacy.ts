@@ -63,7 +63,7 @@ export function useImagePrivacy(config: UseImagePrivacyConfig = {}): UseImagePri
 
   const process = useCallback(
     (image: ImageInput, options?: PrivacyOptions) =>
-      perform(async (run) => {
+      perform(async (run, signal) => {
         const opts = { ...(JSON.parse(defaultsKey) as PrivacyOptions), ...options };
         const regions = await findRegions(run, image, opts);
         const drawable = await toDrawable(image);
@@ -99,7 +99,7 @@ export function useImagePrivacy(config: UseImagePrivacyConfig = {}): UseImagePri
               ctx.restore();
             }
           }
-          setLastRegions(regions);
+          if (!signal.aborted) setLastRegions(regions);
           return {
             processedImage: canvas.toDataURL("image/png"),
             detectedRegions: regions,
@@ -115,12 +115,12 @@ export function useImagePrivacy(config: UseImagePrivacyConfig = {}): UseImagePri
   const detect = useCallback(
     (image: ImageInput, options?: PrivacyOptions) =>
       perform(
-        async (run) => {
+        async (run, signal) => {
           const regions = await findRegions(run, image, {
             ...(JSON.parse(defaultsKey) as PrivacyOptions),
             ...options,
           });
-          setLastRegions(regions);
+          if (!signal.aborted) setLastRegions(regions);
           return regions;
         },
         { keepResult: true },
@@ -128,8 +128,15 @@ export function useImagePrivacy(config: UseImagePrivacyConfig = {}): UseImagePri
     [perform, findRegions, defaultsKey],
   );
 
+  const { reset: resetSkill } = skill;
+  const reset = useCallback(() => {
+    resetSkill();
+    setLastRegions(null);
+  }, [resetSkill]);
+
   return {
     ...skillState(skill),
+    reset,
     process,
     detect,
     processedImage: skill.result?.processedImage ?? null,

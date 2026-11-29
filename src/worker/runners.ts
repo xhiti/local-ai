@@ -35,7 +35,7 @@ export const runners: Record<SkillType, Runner> = {
   ) {
     const out = await pipe(input.text, {
       max_new_tokens: input.maxLength ?? 150,
-      min_new_tokens: input.minLength ?? 30,
+      min_new_tokens: Math.min(input.minLength ?? 30, (input.maxLength ?? 150) - 1),
       do_sample: false,
       ...runOptions,
     });

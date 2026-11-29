@@ -35,7 +35,7 @@ export function useObjectDetection(
   const { threshold: defaultThreshold = 0.5, labels } = config;
   const skill = useSkill<ObjectDetectionOutput>("detect", config);
   const { perform, abort } = skill;
-  const loop = useRef<{ stop: boolean } | null>(null);
+  const loop = useRef<{ stop: boolean; frameInFlight: boolean } | null>(null);
   const [isDetecting, setIsDetecting] = useState(false);
   const labelKey = labels?.join("\u0000");
 
@@ -57,17 +57,19 @@ export function useObjectDetection(
   );
 
   const stopWebcam = useCallback(() => {
-    if (!loop.current) return;
-    loop.current.stop = true;
+    const state = loop.current;
+    if (!state) return;
+    state.stop = true;
     loop.current = null;
     setIsDetecting(false);
-    abort(); // discard the frame that is still being processed
+    // Only discard a webcam frame; a manual detect() call between frames is left alone.
+    if (state.frameInFlight) abort();
   }, [abort]);
 
   const startWebcam = useCallback(
     (video: HTMLVideoElement, fps = 2) => {
       stopWebcam();
-      const state = { stop: false };
+      const state = { stop: false, frameInFlight: false };
       loop.current = state;
       setIsDetecting(true);
       const interval = 1000 / Math.max(0.1, fps);
@@ -76,6 +78,7 @@ export function useObjectDetection(
           const started = performance.now();
           if (video.readyState >= 2 && !video.paused) {
             try {
+              state.frameInFlight = true;
               await detectDetailed(video);
             } catch (error) {
               if ((error as Error).name !== "AbortError") {
@@ -83,6 +86,8 @@ export function useObjectDetection(
                 setIsDetecting(false);
                 return;
               }
+            } finally {
+              state.frameInFlight = false;
             }
           }
           const wait = Math.max(0, interval - (performance.now() - started));

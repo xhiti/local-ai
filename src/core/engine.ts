@@ -155,7 +155,10 @@ export class LocalAIEngine {
 
   private device(spec: ModelSpec): ExecutionBackend {
     const backend = this.snapshot.backend ?? "wasm";
-    return spec.device === "wasm" ? "wasm" : backend;
+    if (spec.device === "wasm") return "wasm";
+    // An explicit WebGPU request is honoured whenever the device supports it.
+    if (spec.device === "webgpu" && this.snapshot.capabilities?.webgpu) return "webgpu";
+    return backend;
   }
 
   isLoaded(skill: SkillType, tier: ModelTier = this.snapshot.defaultTier): boolean {
@@ -255,7 +258,8 @@ export class LocalAIEngine {
     const key = modelKey(spec, this.device(spec));
     // Another slot may share the same weights (e.g. two tiers of one model).
     const shared = Object.entries(this.snapshot.models).some(([other, m]) => {
-      if (other === slot || m.state !== "ready") return false;
+      // Loading slots count too: they will use the same worker pipeline.
+      if (other === slot || m.state === "error") return false;
       const otherSpec = this.resolve(m.skill, m.tier);
       return modelKey(otherSpec, this.device(otherSpec)) === key;
     });

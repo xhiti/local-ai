@@ -3,6 +3,9 @@ import type { SpeakOutput } from "../core/types";
 import { requireText, skillState } from "./state";
 import { useSkill, type SkillState, type UseSkillConfig } from "./useSkill";
 
+/** TTS models handle a few sentences at a time; split longer text yourself. */
+export const MAX_SPEECH_LENGTH = 10_000;
+
 export interface SpeakOptions {
   /** Playback rate applied by the audio element. Default: 1. */
   rate?: number;
@@ -15,7 +18,7 @@ export interface UseLocalTTSConfig extends UseSkillConfig<SpeakOutput>, SpeakOpt
 export interface UseLocalTTSReturn extends SkillState {
   /** Synthesise speech; returns a WAV blob. */
   speak: (text: string) => Promise<SpeakOutput>;
-  /** Synthesise and play immediately. */
+  /** Synthesise and play; resolves when playback ends or is stopped. */
   speakAndPlay: (text: string, options?: SpeakOptions) => Promise<SpeakOutput>;
   play: (options?: SpeakOptions) => Promise<void>;
   pause: () => void;
@@ -74,7 +77,28 @@ export function useLocalTTS(config: UseLocalTTSConfig = {}): UseLocalTTSReturn {
       el.src = URL.createObjectURL(blob);
       el.playbackRate = opts.rate ?? 1;
       el.volume = opts.volume ?? 1;
+      // Resolve when playback ends (or is stopped/replaced), so callers can await
+      // sentences in sequence; reject if the browser cannot play it.
+      const finished = new Promise<void>((resolve, reject) => {
+        const cleanup = () => {
+          el.removeEventListener("ended", done);
+          el.removeEventListener("emptied", done);
+          el.removeEventListener("error", failed);
+        };
+        const done = () => {
+          cleanup();
+          resolve();
+        };
+        const failed = () => {
+          cleanup();
+          reject(new Error("The audio could not be played"));
+        };
+        el.addEventListener("ended", done);
+        el.addEventListener("emptied", done);
+        el.addEventListener("error", failed);
+      });
       await el.play();
+      await finished;
     },
     [getElement],
   );
@@ -82,7 +106,7 @@ export function useLocalTTS(config: UseLocalTTSConfig = {}): UseLocalTTSReturn {
   const speak = useCallback(
     (text: string) =>
       perform(async (run) => {
-        requireText(text);
+        requireText(text, "text", MAX_SPEECH_LENGTH);
         const out = await run<{ wav: ArrayBuffer; sampleRate: number; duration: number }>({ text });
         return {
           audio: new Blob([out.wav], { type: "audio/wav" }),
@@ -118,7 +142,10 @@ export function useLocalTTS(config: UseLocalTTSConfig = {}): UseLocalTTSReturn {
     const el = element.current;
     if (!el) return;
     el.pause();
-    el.currentTime = 0;
+    // Unloading the source fires "emptied", which settles a pending play promise.
+    if (el.src.startsWith("blob:")) URL.revokeObjectURL(el.src);
+    el.removeAttribute("src");
+    el.load();
   }, []);
 
   useEffect(

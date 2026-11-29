@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { cosineSimilarity } from "../core/geometry";
 import type { SemanticSearchOutput, SemanticSearchResult } from "../core/types";
-import { requireText, skillState } from "./state";
+import { MAX_TEXT_LENGTH, requireText, skillState } from "./state";
 import { useSkill, type RunFn, type SkillState, type UseSkillConfig } from "./useSkill";
 
 type Doc = Record<string, unknown> | string;
@@ -70,13 +70,18 @@ export function useSemanticSearch(config: UseSemanticSearchConfig = {}): UseSema
     throw new RangeError("batchSize must be a positive integer");
   }
   const skill = useSkill<SemanticSearchOutput<Doc>>("embed", config);
-  const { perform } = skill;
+  const { perform, abort } = skill;
+  const indexGeneration = useRef(0);
   const cache = useRef(new Map<string, number[]>());
   const indexed = useRef<{ docs: Doc[]; vectors: number[][] } | null>(null);
   const [indexedCount, setIndexedCount] = useState(0);
 
   const embedWith = useCallback(
     async (run: RunFn, texts: string[]): Promise<number[][]> => {
+      for (const t of texts) {
+        if (t.length > MAX_TEXT_LENGTH)
+          throw new RangeError(`A text is ${t.length} characters; the limit is ${MAX_TEXT_LENGTH}`);
+      }
       const missing = [...new Set(texts.filter((t) => !cache.current.has(t)))];
       for (let i = 0; i < missing.length; i += batchSize) {
         const batch = missing.slice(i, i + batchSize);
@@ -95,19 +100,24 @@ export function useSemanticSearch(config: UseSemanticSearchConfig = {}): UseSema
 
   const index = useCallback(
     async (documents: Doc[], options?: Pick<SearchOptions, "searchFields">) => {
-      const texts = documents.map((d) => documentText(d, options?.searchFields));
-      const vectors = await embed(texts);
-      indexed.current = { docs: documents, vectors };
-      setIndexedCount(documents.length);
+      // Snapshot so later mutation of the caller's array cannot desync docs and vectors.
+      const docs = [...documents];
+      const generation = ++indexGeneration.current;
+      const vectors = await embed(docs.map((d) => documentText(d, options?.searchFields)));
+      if (generation !== indexGeneration.current) return; // cleared or re-indexed meanwhile
+      indexed.current = { docs, vectors };
+      setIndexedCount(docs.length);
     },
     [embed],
   );
 
   const clearIndex = useCallback(() => {
+    indexGeneration.current++;
+    abort();
     indexed.current = null;
     cache.current.clear();
     setIndexedCount(0);
-  }, []);
+  }, [abort]);
 
   const searchDetailed = useCallback(
     <T extends Doc>(query: string, documents?: T[], options: SearchOptions = {}) =>
@@ -129,11 +139,14 @@ export function useSemanticSearch(config: UseSemanticSearchConfig = {}): UseSema
         }
         const [q] = await embedWith(run, [query]);
         const threshold = options.threshold ?? defaultThreshold;
+        const topK = options.topK ?? defaultTopK;
+        if (!Number.isInteger(topK) || topK < 0)
+          throw new RangeError("topK must be a non-negative integer");
         const results = docs
           .map((document, i) => ({ document, index: i, score: cosineSimilarity(q, vectors[i]) }))
           .filter((r) => r.score >= threshold)
           .sort((a, b) => b.score - a.score)
-          .slice(0, options.topK ?? defaultTopK);
+          .slice(0, topK);
         return { results, totalDocuments: docs.length, searchTime: performance.now() - started };
       }) as Promise<SemanticSearchOutput<T>>,
     [perform, embedWith, defaultThreshold, defaultTopK],

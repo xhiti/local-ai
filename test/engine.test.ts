@@ -58,8 +58,12 @@ describe("WorkerBridge", () => {
     ).rejects.toThrow(/timed out/);
 
     const hanging = bridge.request({ type: "load", key: "c", spec: {} as never, device: "wasm" });
+    const hanging2 = bridge.request({ type: "load", key: "d", spec: {} as never, device: "wasm" });
+    expect(bridge.pendingCount).toBe(2);
     worker.dispatchEvent(new ErrorEvent("error", { message: "worker exploded" }));
     await expect(hanging).rejects.toThrow("worker exploded");
+    await expect(hanging2).rejects.toThrow("worker exploded");
+    expect(bridge.pendingCount).toBe(0);
 
     // The crashed worker is detached: later calls fail fast with the crash reason.
     expect(worker.terminate).toHaveBeenCalled();
@@ -118,11 +122,12 @@ describe("LocalAIEngine", () => {
   });
 
   it("records load failures and lets the caller retry", async () => {
-    const { createWorker } = createWorkerFactory({ failModel: "Xenova/whisper-tiny" });
+    const { createWorker, pipeline } = createWorkerFactory({ failModel: "Xenova/whisper-tiny" });
     const engine = new LocalAIEngine({}, { createWorker, detect: wasmOnly });
     await expect(engine.load("transcribe", "lite")).rejects.toThrow(/Could not locate/);
     expect(engine.getSnapshot().models["transcribe:lite"]).toMatchObject({ state: "error" });
     await expect(engine.load("transcribe", "lite")).rejects.toThrow(/Could not locate/);
+    expect(pipeline).toHaveBeenCalledTimes(2); // the failure was not cached
   });
 
   it("applies model overrides and preloads", async () => {
@@ -153,12 +158,14 @@ describe("LocalAIEngine", () => {
   });
 
   it("rejects pending work on dispose", async () => {
-    const { createWorker } = createWorkerFactory();
+    const { createWorker, pipeline } = createWorkerFactory();
+    pipeline.mockImplementationOnce(() => new Promise(() => {})); // download never finishes
     const engine = new LocalAIEngine({}, { createWorker, detect: wasmOnly });
     await engine.start();
     const pending = engine.load("detect");
+    await vi.waitFor(() => expect(pipeline).toHaveBeenCalled());
     engine.dispose();
-    await expect(pending).rejects.toThrow(/disposed|terminated/);
+    await expect(pending).rejects.toThrow(/terminated/);
   });
 });
 

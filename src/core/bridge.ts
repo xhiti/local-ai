@@ -46,7 +46,7 @@ export class WorkerBridge {
     this.worker = worker;
     worker.addEventListener("message", this.onMessage);
     worker.addEventListener("error", this.onError);
-    worker.addEventListener("messageerror", this.onError);
+    worker.addEventListener("messageerror", this.onMessageError);
   }
 
   get isAlive(): boolean {
@@ -107,7 +107,7 @@ export class WorkerBridge {
     this.deadReason = reason;
     worker.removeEventListener("message", this.onMessage);
     worker.removeEventListener("error", this.onError);
-    worker.removeEventListener("messageerror", this.onError);
+    worker.removeEventListener("messageerror", this.onMessageError);
     worker.terminate();
     this.rejectAll(reason);
   }
@@ -122,6 +122,11 @@ export class WorkerBridge {
     this.log("←", reply.type, reply.id);
     if (reply.type === "result") this.settle(reply.id, null, reply.data);
     else this.settle(reply.id, new Error(reply.message));
+  };
+
+  /** A reply could not be deserialised. The worker is fine; the affected call is unknown. */
+  private onMessageError = () => {
+    this.rejectAll(new Error("A reply from the AI worker could not be read"));
   };
 
   private onError = (event: Event) => {

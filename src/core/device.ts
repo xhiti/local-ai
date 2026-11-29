@@ -55,8 +55,11 @@ export function recommendTier(device: {
 /** Resolve the provider's backend option against what the device supports. */
 export function resolveBackend(
   requested: ExecutionBackend | "auto",
-  caps: Pick<DeviceCapabilities, "webgpu">,
+  caps: Pick<DeviceCapabilities, "webgpu" | "wasm">,
 ): ExecutionBackend {
-  if (requested === "wasm") return "wasm";
-  return caps.webgpu ? "webgpu" : "wasm";
+  if (requested === "wasm" && caps.wasm) return "wasm";
+  if (requested === "webgpu" && caps.webgpu) return "webgpu";
+  // "auto", or a requested backend the device lacks: take what is available.
+  if (requested === "auto" && caps.webgpu) return "webgpu";
+  return caps.wasm ? "wasm" : "webgpu";
 }

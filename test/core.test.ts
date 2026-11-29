@@ -65,10 +65,12 @@ describe("device", () => {
   });
 
   it("falls back to wasm without WebGPU", () => {
-    expect(resolveBackend("auto", { webgpu: false })).toBe("wasm");
-    expect(resolveBackend("webgpu", { webgpu: false })).toBe("wasm");
-    expect(resolveBackend("auto", { webgpu: true })).toBe("webgpu");
-    expect(resolveBackend("wasm", { webgpu: true })).toBe("wasm");
+    const both = { webgpu: true, wasm: true };
+    expect(resolveBackend("auto", { webgpu: false, wasm: true })).toBe("wasm");
+    expect(resolveBackend("webgpu", { webgpu: false, wasm: true })).toBe("wasm");
+    expect(resolveBackend("auto", both)).toBe("webgpu");
+    expect(resolveBackend("wasm", both)).toBe("wasm");
+    expect(resolveBackend("wasm", { webgpu: true, wasm: false })).toBe("webgpu");
   });
 });
 
@@ -81,6 +83,12 @@ describe("geometry", () => {
   });
 
   it("clamps and pads boxes", () => {
+    expect(clampBox({ xmin: 150, ymin: 120, xmax: 180, ymax: 140 }, 100, 100)).toEqual({
+      xmin: 100,
+      ymin: 100,
+      xmax: 100,
+      ymax: 100,
+    });
     expect(clampBox({ xmin: -5, ymin: 2.4, xmax: 120, ymax: 50.2 }, 100, 100)).toEqual({
       xmin: 0,
       ymin: 2,

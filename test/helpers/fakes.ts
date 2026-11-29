@@ -100,6 +100,7 @@ export class InMemoryWorker extends EventTarget {
     );
   }
   postMessage(message: WorkerRequest) {
+    if (this.terminated) return;
     queueMicrotask(() => void this.host.handle(message));
   }
   terminate() {
@@ -107,6 +108,7 @@ export class InMemoryWorker extends EventTarget {
   }
   crash(message = "boom") {
     this.dispatchEvent(new ErrorEvent("error", { message }));
+    this.terminated = true;
   }
 }
 

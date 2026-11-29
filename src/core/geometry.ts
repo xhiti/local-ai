@@ -16,10 +16,11 @@ export function cosineSimilarity(a: ArrayLike<number>, b: ArrayLike<number>): nu
 
 /** Clamp a box to the image and round it to whole pixels. */
 export function clampBox(box: BoundingBox, width: number, height: number): BoundingBox {
-  const xmin = Math.max(0, Math.floor(Math.min(box.xmin, box.xmax)));
-  const ymin = Math.max(0, Math.floor(Math.min(box.ymin, box.ymax)));
-  const xmax = Math.min(width, Math.ceil(Math.max(box.xmin, box.xmax)));
-  const ymax = Math.min(height, Math.ceil(Math.max(box.ymin, box.ymax)));
+  const clamp = (v: number, max: number) => Math.min(max, Math.max(0, v));
+  const xmin = clamp(Math.floor(Math.min(box.xmin, box.xmax)), width);
+  const ymin = clamp(Math.floor(Math.min(box.ymin, box.ymax)), height);
+  const xmax = clamp(Math.ceil(Math.max(box.xmin, box.xmax)), width);
+  const ymax = clamp(Math.ceil(Math.max(box.ymin, box.ymax)), height);
   return { xmin, ymin, xmax: Math.max(xmin, xmax), ymax: Math.max(ymin, ymax) };
 }
 
