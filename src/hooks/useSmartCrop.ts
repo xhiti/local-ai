@@ -1,202 +1,105 @@
-/**
- * useSmartCrop.ts - AI-Powered Image Cropping Hook
- * 
- * Automatically detect the subject of an image and suggest
- * optimal crop coordinates for thumbnails.
- * 
- * @xhiti/local-ai
- */
+import { useCallback } from "react";
+import { computeSmartCrop, padBox } from "../core/geometry";
+import { toDrawable, toImagePayload } from "../core/media";
+import type { ImageInput, ObjectDetectionOutput, SmartCropOutput } from "../core/types";
+import { skillState } from "./state";
+import { useSkill, type RunFn, type SkillState, type UseSkillConfig } from "./useSkill";
 
-'use client';
-
-import { useMemo, useCallback } from 'react';
-import { useSkill } from './useSkill';
-import type {
-    SmartCropInput,
-    SmartCropOutput,
-    ModelTier,
-} from '../core/types';
-
-/**
- * Hook configuration
- */
-export interface UseSmartCropConfig {
-    /** Model tier to use */
-    tier?: ModelTier;
-    /** Auto-load model on mount */
-    autoLoad?: boolean;
-    /** Default aspect ratio */
-    defaultAspectRatio?: number;
-    /** Called on successful crop suggestion */
-    onSuccess?: (result: SmartCropOutput, input: SmartCropInput) => void;
-    /** Called on error */
-    onError?: (error: Error, input: SmartCropInput) => void;
-}
-
-/**
- * Hook return type
- */
-export interface UseSmartCropReturn {
-    /** Get smart crop suggestion */
-    getCrop: (
-        image: string | ArrayBuffer | Blob,
-        options?: CropOptions
-    ) => Promise<SmartCropOutput>;
-    /** Crop coordinates */
-    crop: SmartCropOutput | null;
-    /** Loading state */
-    isLoading: boolean;
-    /** Progress percentage */
-    progress: number;
-    /** Status message */
-    status: string;
-    /** Error if any */
-    error: Error | null;
-    /** Reset state */
-    reset: () => void;
-}
-
-/**
- * Crop options
- */
 export interface CropOptions {
-    /** Target aspect ratio (width/height) */
-    aspectRatio?: number;
-    /** Target width in pixels */
-    width?: number;
-    /** Target height in pixels */
-    height?: number;
+  /** Width / height of the crop. Default: the hook's `defaultAspectRatio` (1). */
+  aspectRatio?: number;
+  /** Prefer subjects with these labels, e.g. `['person']`. */
+  preferLabels?: string[];
+}
+
+export interface UseSmartCropConfig extends UseSkillConfig<SmartCropOutput> {
+  defaultAspectRatio?: number;
+}
+
+export interface UseSmartCropReturn extends SkillState {
+  /** Find the crop rectangle centred on the main subject. */
+  getCrop: (image: ImageInput, options?: CropOptions) => Promise<SmartCropOutput>;
+  /** Crop the image and return a PNG data URL, optionally resized to `outputWidth`. */
+  cropImage: (
+    image: ImageInput,
+    options?: CropOptions & { outputWidth?: number },
+  ) => Promise<string>;
+  crop: SmartCropOutput | null;
+  result: SmartCropOutput | null;
 }
 
 /**
- * Validate input
- */
-function validateInput(input: SmartCropInput): string | null {
-    if (!input.image) {
-        return 'Image is required';
-    }
-    if (input.aspectRatio && input.aspectRatio <= 0) {
-        return 'Aspect ratio must be positive';
-    }
-    return null;
-}
-
-/**
- * useSmartCrop - AI-powered image cropping hook
- * 
- * Automatically detect the subject of an image and suggest
- * optimal crop coordinates for thumbnails.
- * 
- * @features
- * - Subject detection
- * - Aspect ratio support
- * - Multiple target sizes
- * - Face-aware cropping
- * 
- * @example
- * ```tsx
- * function SmartCropper() {
- *   const { getCrop, crop, isLoading } = useSmartCrop();
- *   const [image, setImage] = useState<string | null>(null);
- * 
- *   const handleCrop = async () => {
- *     if (image) {
- *       const result = await getCrop(image, { aspectRatio: 16/9 });
- *       console.log('Crop:', result.crop);
- *     }
- *   };
- * 
- *   return (
- *     <div>
- *       <button onClick={handleCrop} disabled={isLoading}>
- *         {isLoading ? 'Analyzing...' : 'Get Smart Crop'}
- *       </button>
- *       {crop && (
- *         <p>Suggested crop: x={crop.crop.x}, y={crop.crop.y}</p>
- *       )}
- *     </div>
- *   );
- * }
- * ```
+ * Subject-aware cropping: detect objects, then fit the requested aspect ratio
+ * around the most prominent one (score × area). Falls back to a centre crop.
  */
 export function useSmartCrop(config: UseSmartCropConfig = {}): UseSmartCropReturn {
-    const {
-        tier,
-        autoLoad = false,
-        defaultAspectRatio = 1,
-        onSuccess,
-        onError,
-    } = config;
+  const { defaultAspectRatio = 1 } = config;
+  const skill = useSkill<SmartCropOutput>("detect", config);
+  const { perform } = skill;
 
-    const skillConfig = useMemo(
-        () => ({
-            skillType: 'object-detection' as const,
-            tier,
-            autoLoad,
-            validateInput,
-            onSuccess,
-            onError,
-        }),
-        [tier, autoLoad, onSuccess, onError]
-    );
+  const findCrop = useCallback(
+    async (run: RunFn, payload: Blob | string, options: CropOptions) => {
+      const out = await run<ObjectDetectionOutput>({ image: payload, threshold: 0.6 });
+      const objects = out.objects.map((o) => ({ ...o, box: padBox(o.box, 0.1) }));
+      return computeSmartCrop(
+        objects,
+        out.width,
+        out.height,
+        options.aspectRatio ?? defaultAspectRatio,
+        options.preferLabels,
+      );
+    },
+    [defaultAspectRatio],
+  );
 
-    const {
-        execute,
-        result,
-        isLoading,
-        progress,
-        status,
-        error,
-        reset,
-    } = useSkill<SmartCropInput, SmartCropOutput>(skillConfig);
+  const getCrop = useCallback(
+    (image: ImageInput, options: CropOptions = {}) =>
+      perform(async (run) => findCrop(run, await toImagePayload(image), options)),
+    [perform, findCrop],
+  );
 
-    /**
-     * Get smart crop suggestion
-     */
-    const getCrop = useCallback(
-        async (
-            image: string | ArrayBuffer | Blob,
-            options?: CropOptions
-        ): Promise<SmartCropOutput> => {
-            // Convert Blob to ArrayBuffer if needed
-            let imageData: string | ArrayBuffer;
-            if (image instanceof Blob) {
-                imageData = await new Promise((resolve, reject) => {
-                    const reader = new FileReader();
-                    reader.onload = () => resolve(reader.result as ArrayBuffer);
-                    reader.onerror = reject;
-                    reader.readAsArrayBuffer(image);
-                });
-            } else {
-                imageData = image;
-            }
+  const cropImage = useCallback(
+    async (image: ImageInput, options: CropOptions & { outputWidth?: number } = {}) => {
+      const { outputWidth } = options;
+      if (outputWidth !== undefined && !(Number.isFinite(outputWidth) && outputWidth > 0)) {
+        throw new RangeError("outputWidth must be a positive number");
+      }
+      let dataUrl = "";
+      // One snapshot is used for detection and drawing, so a playing video
+      // cannot move between the two; failures surface through the hook state.
+      await perform(async (run) => {
+        const payload = await toImagePayload(image);
+        const result = await findCrop(run, payload, options);
+        const { crop } = result;
+        const drawable = await toDrawable(payload);
+        try {
+          const scale = outputWidth ? outputWidth / crop.width : 1;
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.max(1, Math.round(crop.width * scale));
+          canvas.height = Math.max(1, Math.round(crop.height * scale));
+          const ctx = canvas.getContext("2d");
+          if (!ctx) throw new Error("Canvas 2D is not available");
+          ctx.drawImage(
+            drawable.source,
+            crop.x,
+            crop.y,
+            crop.width,
+            crop.height,
+            0,
+            0,
+            canvas.width,
+            canvas.height,
+          );
+          dataUrl = canvas.toDataURL("image/png");
+        } finally {
+          drawable.release();
+        }
+        return result;
+      });
+      return dataUrl;
+    },
+    [perform, findCrop],
+  );
 
-            const input: SmartCropInput = {
-                image: imageData,
-                aspectRatio: options?.aspectRatio ?? defaultAspectRatio,
-                width: options?.width,
-                height: options?.height,
-            };
-
-            // For now, use object detection to find main subject
-            // Then calculate crop based on subject position
-            // This is a simplified implementation
-            const output = await execute(input);
-
-            return output;
-        },
-        [execute, defaultAspectRatio]
-    );
-
-    return {
-        getCrop,
-        crop: result,
-        isLoading,
-        progress,
-        status,
-        error,
-        reset,
-    };
+  return { ...skillState(skill), getCrop, cropImage, crop: skill.result, result: skill.result };
 }
-
-export default useSmartCrop;

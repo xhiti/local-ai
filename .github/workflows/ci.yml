@@ -1,0 +1,58 @@
+# CI: typecheck, format, tests on React 18 and 19, build, and a check of the
+# published files. Runs on pushes to development/staging and on every PR.
+
+name: CI
+
+on:
+  push:
+    branches: [development, staging]
+  pull_request:
+    branches: [development, staging, production, main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: Node ${{ matrix.node-version }}, React ${{ matrix.react }}
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [18, 20, 22]
+        react: [18, 19]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+
+      # onnxruntime-node's install script downloads native binaries that only
+      # Node consumers need; the browser build never uses them.
+      - run: npm ci --ignore-scripts
+
+      - name: Use React ${{ matrix.react }}
+        if: matrix.react != 18
+        run: npm install --no-save --ignore-scripts react@${{ matrix.react }} react-dom@${{ matrix.react }} @types/react@${{ matrix.react }} @types/react-dom@${{ matrix.react }}
+
+      - run: npm run typecheck
+      - run: npm run format:check
+      - run: npm test
+      - run: npm run build
+
+      - name: Verify dist output
+        run: |
+          for f in index.js index.d.ts worker.js; do
+            test -f "dist/$f" || { echo "Missing dist/$f"; exit 1; }
+          done
+          head -c 13 dist/index.js | grep -q '"use client"' || { echo "index.js lost its \"use client\" directive"; exit 1; }
+          # Bundlers only emit the worker for this exact expression.
+          grep -q 'new Worker(new URL("./worker.js", import.meta.url)' dist/index.js || { echo "Worker URL pattern changed"; exit 1; }
+
+      - name: Package contents
+        run: npm pack --dry-run

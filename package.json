@@ -1,99 +1,98 @@
 {
-    "name": "@xhiti/local-ai",
-    "version": "0.1.0",
-    "description": "Privacy-first AI skills for React applications. Zero backend, zero costs, 100% privacy. Run summarization, translation, speech recognition, and computer vision entirely in the browser.",
-    "author": "xhiti",
-    "license": "MIT",
-    "repository": {
-        "type": "git",
-        "url": "https://github.com/xhiti/local-ai"
+  "name": "@xhiti/local-ai",
+  "version": "0.2.0",
+  "description": "Privacy-first AI hooks for React: summarization, translation, speech, vision and semantic search running entirely in the browser with WebGPU/WASM. No backend, no API keys.",
+  "author": "Mexhit Kurti (https://github.com/xhiti)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xhiti/local-ai.git"
+  },
+  "keywords": [
+    "ai",
+    "react",
+    "hooks",
+    "local-first",
+    "privacy",
+    "offline",
+    "webgpu",
+    "wasm",
+    "onnx",
+    "transformers.js",
+    "huggingface",
+    "whisper",
+    "summarization",
+    "translation",
+    "speech-recognition",
+    "text-to-speech",
+    "object-detection",
+    "ocr",
+    "semantic-search",
+    "embeddings",
+    "nextjs"
+  ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "sideEffects": [
+    "./dist/worker.js"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "check": "npm run typecheck && npm run format:check && npm test && npm run build",
+    "prepublishOnly": "npm run check",
+    "prebuild": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\""
+  },
+  "peerDependencies": {
+    "react": ">=18.0.0",
+    "react-dom": ">=18.0.0"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^3.8.1"
+  },
+  "devDependencies": {
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
+    "@types/react": "^18.3.32",
+    "@types/react-dom": "^18.3.7",
+    "jsdom": "^25.0.1",
+    "prettier": "^3.10.1",
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0",
+    "tsup": "^8.0.0",
+    "typescript": "^5.0.0",
+    "vitest": "^3.2.7"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "homepage": "https://github.com/xhiti/local-ai#readme",
+  "bugs": {
+    "url": "https://github.com/xhiti/local-ai/issues"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
     },
-    "keywords": [
-        "ai",
-        "machine-learning",
-        "react",
-        "hooks",
-        "privacy",
-        "offline",
-        "webgpu",
-        "wasm",
-        "transformers",
-        "huggingface",
-        "summarization",
-        "translation",
-        "speech-recognition",
-        "text-to-speech",
-        "object-detection",
-        "ocr",
-        "semantic-search",
-        "embeddings",
-        "nextjs",
-        "browser",
-        "client-side"
-    ],
-    "type": "module",
-    "main": "./dist/index.js",
-    "module": "./dist/index.js",
-    "types": "./dist/index.d.ts",
-    "exports": {
-        ".": {
-            "import": "./dist/index.js",
-            "types": "./dist/index.d.ts"
-        },
-        "./core": {
-            "import": "./dist/core/index.js",
-            "types": "./dist/core/index.d.ts"
-        },
-        "./hooks": {
-            "import": "./dist/hooks/index.js",
-            "types": "./dist/hooks/index.d.ts"
-        },
-        "./components": {
-            "import": "./dist/components/index.js",
-            "types": "./dist/components/index.d.ts"
-        },
-        "./worker": {
-            "import": "./dist/worker/index.js",
-            "types": "./dist/worker/index.d.ts"
-        },
-        "./styles.css": "./dist/styles.css"
-    },
-    "files": [
-        "dist",
-        "README.md",
-        "LICENSE"
-    ],
-    "sideEffects": [
-        "**/*.css"
-    ],
-    "scripts": {
-        "build": "tsup",
-        "dev": "tsup --watch",
-        "lint": "eslint src --ext .ts,.tsx",
-        "typecheck": "tsc --noEmit",
-        "clean": "rm -rf dist",
-        "prepublishOnly": "npm run build"
-    },
-    "peerDependencies": {
-        "react": ">=18.0.0",
-        "react-dom": ">=18.0.0"
-    },
-    "dependencies": {
-        "@huggingface/transformers": "^3.8.1"
-    },
-    "devDependencies": {
-        "@types/react": "^18.2.0",
-        "@types/react-dom": "^18.2.0",
-        "eslint": "^8.0.0",
-        "react": "^18.2.0",
-        "react-dom": "^18.2.0",
-        "tsup": "^8.0.0",
-        "typescript": "^5.0.0"
-    },
-    "engines": {
-        "node": ">=18.0.0"
-    },
-    "publishConfig": {
-        "access": "public"
-    }
+    "./worker": "./dist/worker.js",
+    "./package.json": "./package.json"
+  }
 }
