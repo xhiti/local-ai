@@ -78,8 +78,11 @@ export function coerce(answer: string, type: FieldType): string | number | undef
     return match ? Number(match[0]) : undefined;
   }
   if (type === "date") {
+    // A date-only ISO string is a calendar date; Date.parse would read it as UTC midnight.
+    const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (iso) return iso[0];
     const time = Date.parse(text);
-    if (Number.isNaN(time)) return text;
+    if (Number.isNaN(time)) return undefined;
     const d = new Date(time);
     const pad = (n: number) => String(n).padStart(2, "0");
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;

@@ -61,9 +61,10 @@ describe("WorkerBridge", () => {
     worker.dispatchEvent(new ErrorEvent("error", { message: "worker exploded" }));
     await expect(hanging).rejects.toThrow("worker exploded");
 
-    bridge.terminate();
+    // The crashed worker is detached: later calls fail fast with the crash reason.
     expect(worker.terminate).toHaveBeenCalled();
-    await expect(bridge.request({ type: "clear-cache" })).rejects.toThrow(/terminated/);
+    expect(bridge.isAlive).toBe(false);
+    await expect(bridge.request({ type: "clear-cache" })).rejects.toThrow("worker exploded");
   });
 });
 
@@ -158,5 +159,56 @@ describe("LocalAIEngine", () => {
     const pending = engine.load("detect");
     engine.dispose();
     await expect(pending).rejects.toThrow(/disposed|terminated/);
+  });
+});
+
+describe("hardening", () => {
+  it("marks the engine failed and fails fast after a worker crash", async () => {
+    const { createWorker, workers } = createWorkerFactory();
+    const engine = new LocalAIEngine({}, { createWorker, detect: wasmOnly });
+    await engine.load("detect", "lite");
+    workers[0].crash("out of memory");
+    expect(engine.getSnapshot()).toMatchObject({ status: "error", memoryUsage: 0 });
+    expect(engine.getSnapshot().error?.message).toMatch(/crashed: out of memory/);
+    await expect(engine.run("detect", {}, { tier: "lite" })).rejects.toThrow(/crashed/);
+  });
+
+  it("settles a request whose message cannot be posted", async () => {
+    const worker = Object.assign(new EventTarget(), {
+      terminate: vi.fn(),
+      postMessage: () => {
+        throw new DOMException("could not be cloned", "DataCloneError");
+      },
+    });
+    const bridge = new WorkerBridge(worker as unknown as Worker);
+    await expect(bridge.request({ type: "clear-cache" })).rejects.toThrow(/cloned/);
+    expect(bridge.pendingCount).toBe(0);
+  });
+
+  it("does not download for an already-aborted run", async () => {
+    const { createWorker, pipeline } = createWorkerFactory();
+    const engine = new LocalAIEngine({}, { createWorker, detect: wasmOnly });
+    const ac = new AbortController();
+    ac.abort();
+    await expect(engine.run("summarize", { text: "x" }, { signal: ac.signal })).rejects.toThrow();
+    expect(pipeline).not.toHaveBeenCalled();
+  });
+
+  it("counts shared weights once in memory usage", async () => {
+    const { createWorker } = createWorkerFactory();
+    const engine = new LocalAIEngine({}, { createWorker, detect: wasmOnly });
+    await engine.load("translate", "lite");
+    await engine.load("translate", "pro");
+    expect(engine.getSnapshot().memoryUsage).toBe(895);
+  });
+
+  it("waits for an in-flight load before unloading", async () => {
+    const { createWorker } = createWorkerFactory();
+    const engine = new LocalAIEngine({}, { createWorker, detect: wasmOnly });
+    const loading = engine.load("embed", "lite");
+    await engine.unload("embed", "lite");
+    await loading;
+    expect(engine.isLoaded("embed", "lite")).toBe(false);
+    expect(engine.getSnapshot().models["embed:lite"]).toBeUndefined();
   });
 });

@@ -60,11 +60,14 @@ export function computeSmartCrop(
 
   const cx = subject ? (subject.box.xmin + subject.box.xmax) / 2 : width / 2;
   const cy = subject ? (subject.box.ymin + subject.box.ymax) / 2 : height / 2;
-  const x = Math.round(Math.min(Math.max(cx - cropW / 2, 0), width - cropW));
-  const y = Math.round(Math.min(Math.max(cy - cropH / 2, 0), height - cropH));
+  // Round the size first so the clamped position keeps the crop inside the image.
+  const w = Math.min(width, Math.max(1, Math.round(cropW)));
+  const h = Math.min(height, Math.max(1, Math.round(cropH)));
+  const x = Math.round(Math.min(Math.max(cx - w / 2, 0), width - w));
+  const y = Math.round(Math.min(Math.max(cy - h / 2, 0), height - h));
 
   return {
-    crop: { x, y, width: Math.round(cropW), height: Math.round(cropH) },
+    crop: { x, y, width: w, height: h },
     subject: subject?.label,
     confidence: subject?.score ?? 0,
   };

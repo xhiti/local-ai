@@ -4,9 +4,11 @@ import { createWorkerHost } from "../src/worker/host";
 import { runners } from "../src/worker/runners";
 import { createFakeTransformers } from "./helpers/fakes";
 
-const readImage = vi.fn(async () => ({ width: 640, height: 480 }));
+const readImage = vi.fn(async (_image: Blob | string) => ({ width: 640, height: 480 }));
 
 describe("runners", () => {
+  beforeEach(() => readImage.mockClear());
+
   it("summarize passes generation options and trims", async () => {
     const pipe = vi.fn(async () => [{ summary_text: " Short. " }]);
     const { data } = await runners.summarize({ pipe, readImage }, { text: "long", maxLength: 60 });
@@ -50,9 +52,9 @@ describe("runners", () => {
     const pipe = vi.fn(async (_audio: unknown, _options: object) => ({ text: " hello " }));
     const { data } = await runners.transcribe(
       { pipe, readImage },
-      { audio: new Float32Array(32_000), language: "en" },
+      { audio: new Float32Array(16_000 * 95), language: "en" },
     );
-    expect(data).toEqual({ text: "hello", chunks: undefined, duration: 2 });
+    expect(data).toEqual({ text: "hello", chunks: undefined, duration: 95 });
     expect(pipe.mock.calls[0][1]).toMatchObject({
       chunk_length_s: 30,
       language: "en",
@@ -97,13 +99,18 @@ describe("runners", () => {
   });
 
   it("image-to-text skills read the image first", async () => {
-    const pipe = vi.fn(async () => [{ generated_text: "a cat " }]);
     for (const skill of ["ocr", "ocr-handwritten", "caption"] as const) {
-      expect((await runners[skill]({ pipe, readImage }, { image: new Blob() })).data).toEqual({
+      readImage.mockClear();
+      const pipe = vi.fn(async (_image: unknown, _options: object) => [
+        { generated_text: "a cat " },
+      ]);
+      const blob = new Blob(["png"]);
+      expect((await runners[skill]({ pipe, readImage }, { image: blob })).data).toEqual({
         text: "a cat",
       });
+      expect(readImage).toHaveBeenCalledExactlyOnceWith(blob);
+      expect(pipe.mock.calls[0][0]).toBe(await readImage.mock.results[0].value);
     }
-    expect(readImage).toHaveBeenCalled();
   });
 });
 
@@ -159,6 +166,28 @@ describe("worker host", () => {
     expect(pipeline).toHaveBeenCalledTimes(1);
   });
 
+  it("runs one call at a time per model and unloads after queued runs", async () => {
+    const { host, replies, pipeline } = setup();
+    await host.handle({ id: 1, type: "load", key, spec, device: "wasm" });
+    const pipe = await pipeline.mock.results[0].value;
+    let active = 0;
+    let peak = 0;
+    pipe.mockImplementation(async (text: string) => {
+      peak = Math.max(peak, ++active);
+      await new Promise((r) => setTimeout(r, 5));
+      active--;
+      return [{ summary_text: text }];
+    });
+    await Promise.all([
+      host.handle({ id: 2, type: "run", key, skill: "summarize", input: { text: "a" } }),
+      host.handle({ id: 3, type: "run", key, skill: "summarize", input: { text: "b" } }),
+      host.handle({ id: 4, type: "unload", key }),
+    ]);
+    expect(peak).toBe(1);
+    expect(replies.filter((r) => r.type === "result").map((r) => r.id)).toEqual([1, 2, 3, 4]);
+    expect(pipe.dispose).toHaveBeenCalledTimes(1);
+  });
+
   it("reports errors instead of throwing", async () => {
     const { host, replies } = setup(spec.model);
     await host.handle({ id: 1, type: "load", key, spec, device: "wasm" });
@@ -175,11 +204,15 @@ describe("worker host", () => {
     });
   });
 
-  it("unloads and clears the cache", async () => {
-    const { host, replies } = setup();
+  it("unloads (disposing the pipeline) and clears the cache", async () => {
+    const { host, replies, pipeline } = setup();
     await host.handle({ id: 1, type: "load", key, spec, device: "wasm" });
+    const pipe = await pipeline.mock.results[0].value;
     await host.handle({ id: 2, type: "unload", key });
     expect(replies.at(-1)).toEqual({ id: 2, type: "result", data: true });
+    expect(pipe.dispose).toHaveBeenCalledTimes(1);
+    await host.handle({ id: 4, type: "run", key, skill: "summarize", input: { text: "A. B." } });
+    expect(replies.at(-1)).toMatchObject({ id: 4, type: "error" });
     const del = vi.fn(async () => true);
     vi.stubGlobal("caches", { delete: del });
     await host.handle({ id: 3, type: "clear-cache" });

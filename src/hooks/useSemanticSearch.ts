@@ -66,6 +66,9 @@ export function documentText(doc: Doc, fields?: string[]): string {
  */
 export function useSemanticSearch(config: UseSemanticSearchConfig = {}): UseSemanticSearchReturn {
   const { defaultTopK = 5, defaultThreshold = 0.3, batchSize = 32 } = config;
+  if (!Number.isInteger(batchSize) || batchSize < 1) {
+    throw new RangeError("batchSize must be a positive integer");
+  }
   const skill = useSkill<SemanticSearchOutput<Doc>>("embed", config);
   const { perform } = skill;
   const cache = useRef(new Map<string, number[]>());

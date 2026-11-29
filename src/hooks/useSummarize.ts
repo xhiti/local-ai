@@ -34,6 +34,16 @@ export function useSummarize(config: UseSummarizeConfig = {}): UseSummarizeRetur
     (input: SummarizeInput) =>
       perform(async (run) => {
         const text = requireText(input.text);
+        const { maxLength, minLength } = input;
+        for (const [name, value] of [
+          ["maxLength", maxLength],
+          ["minLength", minLength],
+        ] as const) {
+          if (value !== undefined && !(Number.isInteger(value) && value > 0))
+            throw new RangeError(`${name} must be a positive integer`);
+        }
+        if ((minLength ?? 30) >= (maxLength ?? 150))
+          throw new RangeError("minLength must be smaller than maxLength");
         const { summary } = await run<{ summary: string }>({
           text,
           maxLength: input.maxLength,

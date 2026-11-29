@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import { clampBox } from "../core/geometry";
 import { toDrawable, toImagePayload } from "../core/media";
 import type {
@@ -44,6 +44,7 @@ export interface UseImagePrivacyReturn extends SkillState {
 export function useImagePrivacy(config: UseImagePrivacyConfig = {}): UseImagePrivacyReturn {
   const skill = useSkill<ImagePrivacyOutput>("detect", config);
   const { perform } = skill;
+  const [lastRegions, setLastRegions] = useState<PrivacyRegion[] | null>(null);
   const { labels, mode, intensity, threshold } = config;
   const defaults: PrivacyOptions = { labels, mode, intensity, threshold };
   const defaultsKey = JSON.stringify(defaults);
@@ -98,6 +99,7 @@ export function useImagePrivacy(config: UseImagePrivacyConfig = {}): UseImagePri
               ctx.restore();
             }
           }
+          setLastRegions(regions);
           return {
             processedImage: canvas.toDataURL("image/png"),
             detectedRegions: regions,
@@ -113,8 +115,14 @@ export function useImagePrivacy(config: UseImagePrivacyConfig = {}): UseImagePri
   const detect = useCallback(
     (image: ImageInput, options?: PrivacyOptions) =>
       perform(
-        (run) =>
-          findRegions(run, image, { ...(JSON.parse(defaultsKey) as PrivacyOptions), ...options }),
+        async (run) => {
+          const regions = await findRegions(run, image, {
+            ...(JSON.parse(defaultsKey) as PrivacyOptions),
+            ...options,
+          });
+          setLastRegions(regions);
+          return regions;
+        },
         { keepResult: true },
       ),
     [perform, findRegions, defaultsKey],
@@ -125,7 +133,7 @@ export function useImagePrivacy(config: UseImagePrivacyConfig = {}): UseImagePri
     process,
     detect,
     processedImage: skill.result?.processedImage ?? null,
-    detectedRegions: skill.result?.detectedRegions ?? null,
+    detectedRegions: lastRegions,
     wasProcessed: skill.result?.wasProcessed ?? false,
     result: skill.result,
   };

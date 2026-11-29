@@ -35,10 +35,13 @@ export class WorkerBridge {
   private worker: Worker | null;
   private pending = new Map<number, Pending>();
   private nextId = 1;
+  private deadReason = new Error("The AI worker has been terminated");
 
   constructor(
     worker: Worker,
     private readonly debug = false,
+    /** Called once if the worker crashes; the bridge is unusable afterwards. */
+    private readonly onCrash?: (error: Error) => void,
   ) {
     this.worker = worker;
     worker.addEventListener("message", this.onMessage);
@@ -59,7 +62,7 @@ export class WorkerBridge {
     options: RequestOptions = {},
   ): Promise<T> {
     const worker = this.worker;
-    if (!worker) return Promise.reject(new Error("The AI worker has been terminated"));
+    if (!worker) return Promise.reject(this.deadReason);
     if (options.signal?.aborted) return Promise.reject(new AbortError());
 
     const id = this.nextId++;
@@ -77,26 +80,36 @@ export class WorkerBridge {
         cleanup,
       });
       options.signal?.addEventListener("abort", onAbort, { once: true });
-      if (options.timeout) {
+      if (options.timeout !== undefined) {
         timer = setTimeout(
           () => this.settle(id, new Error(`Request timed out after ${options.timeout}ms`)),
           options.timeout,
         );
       }
       this.log("→", message.type, id);
-      worker.postMessage({ ...message, id } as WorkerRequest, options.transfer ?? []);
+      try {
+        worker.postMessage({ ...message, id } as WorkerRequest, options.transfer ?? []);
+      } catch (error) {
+        // e.g. DataCloneError for an input that cannot be structured-cloned.
+        this.settle(id, error instanceof Error ? error : new Error(String(error)));
+      }
     });
   }
 
   terminate(): void {
+    this.shutdown(new Error("The AI worker has been terminated"));
+  }
+
+  private shutdown(reason: Error): void {
     const worker = this.worker;
     if (!worker) return;
     this.worker = null;
+    this.deadReason = reason;
     worker.removeEventListener("message", this.onMessage);
     worker.removeEventListener("error", this.onError);
     worker.removeEventListener("messageerror", this.onError);
     worker.terminate();
-    this.rejectAll(new Error("The AI worker has been terminated"));
+    this.rejectAll(reason);
   }
 
   private onMessage = (event: MessageEvent<WorkerReply>) => {
@@ -114,7 +127,11 @@ export class WorkerBridge {
   private onError = (event: Event) => {
     const message = (event as ErrorEvent).message || "The AI worker crashed";
     this.log("worker error", message);
-    this.rejectAll(new Error(message));
+    // A crashed worker cannot be trusted with later requests: detach it so they
+    // fail immediately instead of waiting for replies that will never come.
+    const error = new Error(message);
+    this.shutdown(error);
+    this.onCrash?.(error);
   };
 
   private settle(id: number, error: Error | null, value?: unknown) {

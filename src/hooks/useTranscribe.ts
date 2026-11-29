@@ -51,6 +51,7 @@ export function useTranscribe(config: UseTranscribeConfig = {}): UseTranscribeRe
   defaults.current = config;
   const recorder = useRef<MediaRecorder | null>(null);
   const [isRecording, setIsRecording] = useState(false);
+  const mounted = useRef(true);
 
   const transcribeDetailed = useCallback(
     (audio: AudioInput, options?: TranscribeOptions) =>
@@ -88,31 +89,55 @@ export function useTranscribe(config: UseTranscribeConfig = {}): UseTranscribeRe
     async (maxDurationMs = 10_000, options?: TranscribeOptions) => {
       if (!navigator.mediaDevices?.getUserMedia)
         throw new Error("Microphone access is not available");
-      if (recorder.current?.state === "recording") throw new Error("Already recording");
+      if (recorder.current) throw new Error("Already recording");
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const release = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        recorder.current = null;
+        if (mounted.current) setIsRecording(false);
+      };
       const blob = await new Promise<Blob>((resolve, reject) => {
-        const rec = new MediaRecorder(stream);
-        const parts: Blob[] = [];
-        const timer = setTimeout(() => rec.state === "recording" && rec.stop(), maxDurationMs);
-        rec.ondataavailable = (e) => e.data.size && parts.push(e.data);
-        rec.onerror = () => reject(new Error("Recording failed"));
-        rec.onstop = () => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const rec = new MediaRecorder(stream);
+          const parts: Blob[] = [];
+          rec.ondataavailable = (e) => {
+            if (e.data.size) parts.push(e.data);
+          };
+          rec.onerror = () => {
+            clearTimeout(timer);
+            release();
+            reject(new Error("Recording failed"));
+          };
+          rec.onstop = () => {
+            clearTimeout(timer);
+            release();
+            resolve(new Blob(parts, { type: rec.mimeType }));
+          };
+          recorder.current = rec;
+          rec.start();
+          setIsRecording(true);
+          timer = setTimeout(() => rec.state === "recording" && rec.stop(), maxDurationMs);
+        } catch (error) {
           clearTimeout(timer);
-          stream.getTracks().forEach((t) => t.stop());
-          recorder.current = null;
-          setIsRecording(false);
-          resolve(new Blob(parts, { type: rec.mimeType }));
-        };
-        recorder.current = rec;
-        setIsRecording(true);
-        rec.start();
+          release();
+          reject(error);
+        }
       });
+      // Unmounted while recording: the tracks are released, skip transcription.
+      if (!mounted.current) throw new DOMException("The component unmounted", "AbortError");
       return transcribe(blob, options);
     },
     [transcribe],
   );
 
-  useEffect(() => () => stopRecording(), [stopRecording]);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      stopRecording();
+    };
+  }, [stopRecording]);
 
   return {
     ...skillState(skill),

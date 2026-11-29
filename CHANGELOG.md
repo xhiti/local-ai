@@ -47,6 +47,12 @@ the model list and several result shapes are new.
   `success`, `error`.
 - Skill names are now `summarize`, `translate`, `embed`, `transcribe`, `speak`, `detect`, `ocr`,
   `ocr-handwritten`, `classify`, `answer` and `caption`.
+- The worker runs one call at a time per model and unloads only after queued calls finish. A
+  crashed worker puts the engine in an `error` state and later calls fail immediately.
+- Inputs are validated: text up to 50,000 characters, up to 50 classification categories,
+  summary bounds, and positive `batchSize`.
+- All translation tiers use NLLB-200 600M (q8, WebAssembly); it is the largest NLLB model that
+  fits a browser tab.
 - `useA11yAutoAlt` uses an image-captioning model; `useOCR({ handwriting: true })` selects the
   handwriting model.
 - Provider config: `backend`, `models` (per-skill overrides), `preload`, `createWorker`, `debug`.

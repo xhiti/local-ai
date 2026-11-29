@@ -3,6 +3,9 @@ import type { ClassifyOutput } from "../core/types";
 import { requireText, skillState } from "./state";
 import { useSkill, type SkillState, type UseSkillConfig } from "./useSkill";
 
+/** Each category costs one model pass, so the list is capped. */
+export const MAX_CATEGORIES = 50;
+
 export interface UseClassifyConfig extends UseSkillConfig<ClassifyOutput> {
   /** Labels used when a call does not pass any. */
   categories?: string[];
@@ -43,6 +46,9 @@ export function useClassify(config: UseClassifyConfig = {}): UseClassifyReturn {
         const labels = [...new Set((categories ?? []).map((c) => c.trim()).filter(Boolean))];
         if (labels.length < 2 && !multiLabel) throw new TypeError("Pass at least two categories");
         if (!labels.length) throw new TypeError("Pass at least one category");
+        // Zero-shot runs one NLI pass per label.
+        if (labels.length > MAX_CATEGORIES)
+          throw new RangeError(`Pass at most ${MAX_CATEGORIES} categories`);
         const out = await run<{ labels: string[]; scores: number[] }>({
           text,
           labels,

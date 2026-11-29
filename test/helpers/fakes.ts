@@ -73,7 +73,7 @@ export function createFakeTransformers(options: { failModel?: string } = {}) {
     });
     progress({ status: "done", file: "onnx/model.onnx" });
     if (model === options.failModel) throw new Error(`Could not locate file for ${model}`);
-    return fakePipelineFor(task, model);
+    return Object.assign(fakePipelineFor(task, model), { dispose: vi.fn(async () => {}) });
   });
   const transformers: TransformersLike = {
     pipeline,

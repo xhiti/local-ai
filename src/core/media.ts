@@ -101,7 +101,7 @@ export async function decodeAudio(input: AudioInput): Promise<Float32Array> {
     const decoded = await ctx.decodeAudioData(bytes.slice(0));
     return resampleToMono(decoded);
   } finally {
-    void ctx.close();
+    await ctx.close();
   }
 }
 

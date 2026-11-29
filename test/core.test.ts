@@ -35,6 +35,11 @@ describe("registry", () => {
       "Xenova/multilingual-e5-small",
     );
     expect(() => resolveModel("nope" as never, "lite")).toThrow(/Unknown skill/);
+    // A different model must not inherit the registry model's options.
+    expect(
+      resolveModel("speak", "pro", { model: "Xenova/mms-tts-eng" }).runOptions,
+    ).toBeUndefined();
+    expect(resolveModel("speak", "pro", { sizeMB: 1 }).runOptions).toBeDefined();
   });
 
   it("keys models by weights, device and precision", () => {
@@ -99,6 +104,14 @@ describe("geometry", () => {
     expect(subject).toBe("person");
     expect(crop).toEqual({ x: 400, y: 0, width: 600, height: 600 });
     expect(computeSmartCrop(objects, 1000, 600, 1, ["cup"]).crop.x).toBe(0);
+  });
+
+  it("keeps rounded crops inside the image", () => {
+    const edge = [{ label: "x", score: 1, box: { xmin: 95, ymin: 0, xmax: 100, ymax: 3 } }];
+    const { crop } = computeSmartCrop(edge, 101, 3, 1.5);
+    expect(crop.x + crop.width).toBeLessThanOrEqual(101);
+    expect(crop.width).toBeGreaterThan(0);
+    expect(computeSmartCrop([], 10, 10, 1000).crop.height).toBe(1);
   });
 
   it("falls back to a centre crop", () => {

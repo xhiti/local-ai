@@ -34,6 +34,18 @@ export function createWorkerHost(
 ): WorkerHost {
   const loaded = new Map<string, Loaded>();
   const loading = new Map<string, Promise<Loaded>>();
+  // ONNX sessions are not re-entrant: run and unload for one model are queued.
+  const queues = new Map<string, Promise<unknown>>();
+  const serial = <T>(key: string, task: () => Promise<T>): Promise<T> => {
+    const previous = queues.get(key) ?? Promise.resolve();
+    const next = previous.catch(() => {}).then(task);
+    const tail = next.catch(() => {});
+    queues.set(key, tail);
+    void tail.then(() => {
+      if (queues.get(key) === tail) queues.delete(key);
+    });
+    return next;
+  };
   let transformers: Promise<TransformersLike> | null = null;
 
   const log = (...args: unknown[]) => debug && console.debug("[local-ai worker]", ...args);
@@ -128,22 +140,30 @@ export function createWorkerHost(
             return;
           }
           case "run": {
-            const entry = loaded.get(request.key) ?? (await loading.get(request.key));
-            if (!entry) throw new Error(`Model "${request.key}" is not loaded`);
             const runner = runners[request.skill];
             if (!runner) throw new Error(`Unknown skill "${request.skill}"`);
-            const { data, transfer } = await runner(
-              { pipe: entry.pipe, readImage, runOptions: entry.spec.runOptions },
-              request.input,
-            );
+            const { data, transfer } = await serial(request.key, async () => {
+              const entry = loaded.get(request.key) ?? (await loading.get(request.key));
+              if (!entry) throw new Error(`Model "${request.key}" is not loaded`);
+              return runner(
+                { pipe: entry.pipe, readImage, runOptions: entry.spec.runOptions },
+                request.input,
+              );
+            });
             post({ id, type: "result", data }, transfer);
             return;
           }
           case "unload": {
-            const entry = loaded.get(request.key);
-            loaded.delete(request.key);
-            await (entry?.pipe as unknown as { dispose?: () => Promise<void> })?.dispose?.();
-            post({ id, type: "result", data: Boolean(entry) });
+            // Let a pending load finish first so it cannot re-register afterwards,
+            // and wait for queued runs on this model before disposing it.
+            await loading.get(request.key)?.catch(() => {});
+            const removed = await serial(request.key, async () => {
+              const entry = loaded.get(request.key);
+              loaded.delete(request.key);
+              await (entry?.pipe as unknown as { dispose?: () => Promise<void> })?.dispose?.();
+              return Boolean(entry);
+            });
+            post({ id, type: "result", data: removed });
             return;
           }
           case "clear-cache": {

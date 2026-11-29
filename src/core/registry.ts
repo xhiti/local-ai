@@ -31,12 +31,14 @@ export const MODEL_REGISTRY: Record<SkillType, Record<ModelTier, ModelSpec>> = {
       device: "wasm",
       sizeMB: 895,
     },
+    // The 600M model is the largest NLLB checkpoint that fits a browser tab;
+    // fp16 needs WebGPU shader-f16 and fp32 is 2.4 GB, so every tier uses q8 on WASM.
     pro: {
       model: "Xenova/nllb-200-distilled-600M",
       task: "translation",
-      dtype: "fp16",
-      webgpuDtype: "fp16",
-      sizeMB: 1760,
+      dtype: "q8",
+      device: "wasm",
+      sizeMB: 895,
     },
   },
   embed: {
@@ -210,7 +212,12 @@ export function resolveModel(
 ): ModelSpec {
   const base = MODEL_REGISTRY[skill]?.[tier];
   if (!base) throw new Error(`Unknown skill "${skill}" or tier "${tier}"`);
-  return override ? { ...base, ...override } : base;
+  if (!override) return base;
+  // Options such as speaker embeddings or pooling belong to the registry model;
+  // a different model only gets the options the override itself provides.
+  const replacesModel = override.model !== undefined && override.model !== base.model;
+  const { runOptions: _drop, webgpuDtype: _w, device: _d, ...portable } = base;
+  return replacesModel ? { ...portable, ...override } : { ...base, ...override };
 }
 
 /** Stable key for a loaded model: the same model+precision is only loaded once. */

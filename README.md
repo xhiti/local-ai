@@ -230,7 +230,7 @@ the Hugging Face Hub.
 | Skill              | lite                            | standard                        | pro                                  |
 | ------------------ | ------------------------------- | ------------------------------- | ------------------------------------ |
 | summarize          | distilbart-cnn-6-6 · 284 MB     | distilbart-cnn-12-6 · 360 MB    | bart-large-cnn · 463 MB              |
-| translate          | nllb-200 600M q8 · 895 MB       | nllb-200 600M q8 · 895 MB       | nllb-200 600M fp16 · 1.8 GB          |
+| translate          | nllb-200 600M q8 · 895 MB       | nllb-200 600M q8 · 895 MB       | nllb-200 600M q8 · 895 MB            |
 | embed              | all-MiniLM-L6-v2 · 23 MB        | all-mpnet-base-v2 · 110 MB      | bge-base-en-v1.5 · 436 MB            |
 | transcribe         | whisper-tiny · 41 MB            | whisper-base · 77 MB            | whisper-small · 249 MB               |
 | speak              | mms-tts-eng q8 · 38 MB          | mms-tts-eng · 114 MB            | speecht5 + HiFi-GAN · 642 MB         |
@@ -246,8 +246,9 @@ All models are published under the [`Xenova`](https://huggingface.co/Xenova) org
 `recommendedTier` for the current device.
 
 On WebGPU, weights load in fp32 (fast on GPU); on WebAssembly, quantised q8 weights are used where
-listed. Text-to-speech and the q8 translation tiers always run on WebAssembly, where those
-architectures are reliable.
+listed. Text-to-speech and translation always run on WebAssembly, where those architectures are
+reliable. NLLB-200 600M is the largest translation model that fits a browser tab, so all three
+translation tiers share it.
 
 ## Bundlers and frameworks
 
@@ -315,6 +316,8 @@ React hooks ──► LocalAIEngine ──► WorkerBridge ══ postMessage �
   totals, labels, serial numbers); it is not a full-page document scanner.
 - `useImagePrivacy` redacts whole detected objects. There is no dedicated face or licence-plate
   detector, so `person` blurs the person, not just the face.
+- Text inputs are limited to 50,000 characters and `useClassify` to 50 categories (each category
+  is one model pass).
 - Text-to-speech voices are English. Captions and alt text are drafts — review them before
   publishing.
 - Requires a browser with module workers and WebAssembly (all current evergreen browsers).

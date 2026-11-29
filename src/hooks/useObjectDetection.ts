@@ -34,7 +34,7 @@ export function useObjectDetection(
 ): UseObjectDetectionReturn {
   const { threshold: defaultThreshold = 0.5, labels } = config;
   const skill = useSkill<ObjectDetectionOutput>("detect", config);
-  const { perform } = skill;
+  const { perform, abort } = skill;
   const loop = useRef<{ stop: boolean } | null>(null);
   const [isDetecting, setIsDetecting] = useState(false);
   const labelKey = labels?.join("\u0000");
@@ -57,10 +57,12 @@ export function useObjectDetection(
   );
 
   const stopWebcam = useCallback(() => {
-    if (loop.current) loop.current.stop = true;
+    if (!loop.current) return;
+    loop.current.stop = true;
     loop.current = null;
     setIsDetecting(false);
-  }, []);
+    abort(); // discard the frame that is still being processed
+  }, [abort]);
 
   const startWebcam = useCallback(
     (video: HTMLVideoElement, fps = 2) => {

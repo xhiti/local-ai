@@ -82,6 +82,16 @@ describe("useSummarize", () => {
     expect(result.current.hook.status).toBe("ready");
   });
 
+  it("rejects invalid generation bounds and oversized text", async () => {
+    const { result } = await ready(() => useSummarize());
+    await act(async () => {
+      await expect(
+        result.current.hook.summarize("Text.", { maxLength: 5, minLength: 20 }),
+      ).rejects.toThrow(/smaller than maxLength/);
+      await expect(result.current.hook.summarize("x".repeat(50_001))).rejects.toThrow(/limit/);
+    });
+  });
+
   it("validates input and surfaces errors", async () => {
     const onError = vi.fn();
     const { result } = await ready(() => useSummarize({ onError }));
@@ -210,6 +220,7 @@ describe("audio and image skills", () => {
       regions = await result.current.hook.detect("https://example.com/a.jpg");
     });
     expect(regions).toHaveLength(1);
+    expect(result.current.hook.detectedRegions).toHaveLength(1);
     expect(result.current.hook.processedImage).toBeNull();
   });
 });
@@ -226,6 +237,8 @@ describe("helpers", () => {
     expect(coerce("$1,250.50.", "number")).toBe(1250.5);
     expect(coerce("March 3, 2026", "date")).toBe("2026-03-03");
     expect(coerce("", "string")).toBeUndefined();
+    expect(coerce("2026-03-03", "date")).toBe("2026-03-03");
+    expect(coerce("next sprint-ish", "date")).toBeUndefined();
   });
 
   it("cleans transcripts and alt text", () => {

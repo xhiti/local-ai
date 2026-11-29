@@ -60,6 +60,8 @@ jobs:
   publish:
     name: Publish to npm
     needs: validate
+    # Manual runs from another branch must never publish.
+    if: github.ref == 'refs/heads/production'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -74,7 +76,8 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          # Trusted Publishing needs Node 22.14+ and npm 11.5.1+.
+          node-version: 22
           registry-url: "https://registry.npmjs.org"
           cache: "npm"
 
@@ -98,13 +101,14 @@ jobs:
       - name: Check if version already published
         id: check
         run: |
-          PUBLISHED=$(npm view @xhiti/local-ai version 2>/dev/null || echo "not-found")
           CURRENT=${{ steps.pkg.outputs.version }}
+          # Ask for this exact version: `npm view <pkg> version` only reports `latest`.
+          PUBLISHED=$(npm view "@xhiti/local-ai@$CURRENT" version 2>/dev/null || true)
           if [ "$PUBLISHED" = "$CURRENT" ]; then
             echo "⚠️ Version $CURRENT already published — skipping"
             echo "skip=true" >> $GITHUB_OUTPUT
           else
-            echo "🚀 New version $CURRENT will be published (current published: $PUBLISHED)"
+            echo "🚀 New version $CURRENT will be published"
             echo "skip=false" >> $GITHUB_OUTPUT
           fi
 
@@ -115,8 +119,9 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
+      # Tag and release also run when the version was already on npm, so a re-run
+      # recovers from a failure after publishing. They never run after a failed publish.
       - name: Create Git tag
-        if: steps.check.outputs.skip != 'true'
         run: |
           VERSION=${{ steps.pkg.outputs.version }}
           if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" > /dev/null; then
@@ -130,7 +135,6 @@ jobs:
 
       - name: Check for an existing GitHub release
         id: release
-        if: steps.check.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -141,7 +145,7 @@ jobs:
           fi
 
       - name: Create GitHub Release
-        if: steps.check.outputs.skip != 'true' && steps.release.outputs.exists != 'true'
+        if: steps.release.outputs.exists != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.pkg.outputs.version }}
