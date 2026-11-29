@@ -1,0 +1,136 @@
+import type { DistributiveOmit, WorkerReply, WorkerRequest } from "./protocol";
+import type { LoadProgress } from "./types";
+
+export interface RequestOptions {
+  signal?: AbortSignal;
+  /** Milliseconds before the request is rejected. Default: no timeout. */
+  timeout?: number;
+  onProgress?: (progress: LoadProgress) => void;
+  transfer?: Transferable[];
+}
+
+interface Pending {
+  resolve: (value: unknown) => void;
+  reject: (error: Error) => void;
+  onProgress?: (progress: LoadProgress) => void;
+  cleanup: () => void;
+}
+
+export class AbortError extends Error {
+  constructor(message = "The operation was aborted") {
+    super(message);
+    this.name = "AbortError";
+  }
+}
+
+/**
+ * Promise-based request/response channel to the inference worker.
+ *
+ * - Every request gets an id; progress events are routed to its callback.
+ * - Aborting or timing out rejects the caller immediately. The worker cannot
+ *   interrupt a running ONNX session, so its late reply is ignored.
+ * - A worker crash rejects every pending request instead of leaving it hanging.
+ */
+export class WorkerBridge {
+  private worker: Worker | null;
+  private pending = new Map<number, Pending>();
+  private nextId = 1;
+
+  constructor(
+    worker: Worker,
+    private readonly debug = false,
+  ) {
+    this.worker = worker;
+    worker.addEventListener("message", this.onMessage);
+    worker.addEventListener("error", this.onError);
+    worker.addEventListener("messageerror", this.onError);
+  }
+
+  get isAlive(): boolean {
+    return this.worker !== null;
+  }
+
+  get pendingCount(): number {
+    return this.pending.size;
+  }
+
+  request<T>(
+    message: DistributiveOmit<WorkerRequest, "id">,
+    options: RequestOptions = {},
+  ): Promise<T> {
+    const worker = this.worker;
+    if (!worker) return Promise.reject(new Error("The AI worker has been terminated"));
+    if (options.signal?.aborted) return Promise.reject(new AbortError());
+
+    const id = this.nextId++;
+    return new Promise<T>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const onAbort = () => this.settle(id, new AbortError());
+      const cleanup = () => {
+        if (timer) clearTimeout(timer);
+        options.signal?.removeEventListener("abort", onAbort);
+      };
+      this.pending.set(id, {
+        resolve: resolve as (value: unknown) => void,
+        reject,
+        onProgress: options.onProgress,
+        cleanup,
+      });
+      options.signal?.addEventListener("abort", onAbort, { once: true });
+      if (options.timeout) {
+        timer = setTimeout(
+          () => this.settle(id, new Error(`Request timed out after ${options.timeout}ms`)),
+          options.timeout,
+        );
+      }
+      this.log("→", message.type, id);
+      worker.postMessage({ ...message, id } as WorkerRequest, options.transfer ?? []);
+    });
+  }
+
+  terminate(): void {
+    const worker = this.worker;
+    if (!worker) return;
+    this.worker = null;
+    worker.removeEventListener("message", this.onMessage);
+    worker.removeEventListener("error", this.onError);
+    worker.removeEventListener("messageerror", this.onError);
+    worker.terminate();
+    this.rejectAll(new Error("The AI worker has been terminated"));
+  }
+
+  private onMessage = (event: MessageEvent<WorkerReply>) => {
+    const reply = event.data;
+    if (!reply || typeof reply.id !== "number") return;
+    if (reply.type === "progress") {
+      this.pending.get(reply.id)?.onProgress?.(reply.progress);
+      return;
+    }
+    this.log("←", reply.type, reply.id);
+    if (reply.type === "result") this.settle(reply.id, null, reply.data);
+    else this.settle(reply.id, new Error(reply.message));
+  };
+
+  private onError = (event: Event) => {
+    const message = (event as ErrorEvent).message || "The AI worker crashed";
+    this.log("worker error", message);
+    this.rejectAll(new Error(message));
+  };
+
+  private settle(id: number, error: Error | null, value?: unknown) {
+    const entry = this.pending.get(id);
+    if (!entry) return;
+    this.pending.delete(id);
+    entry.cleanup();
+    if (error) entry.reject(error);
+    else entry.resolve(value);
+  }
+
+  private rejectAll(error: Error) {
+    for (const id of [...this.pending.keys()]) this.settle(id, error);
+  }
+
+  private log(...args: unknown[]) {
+    if (this.debug) console.debug("[local-ai]", ...args);
+  }
+}

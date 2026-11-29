@@ -1,241 +1,65 @@
-/**
- * useSummarize.ts - Local Text Summarization Hook
- * 
- * Provides offline text summarization using transformer models.
- * Supports multiple summary lengths and styles.
- * 
- * @xhiti/local-ai
- */
+import { useCallback } from "react";
+import type { SummarizeInput, SummarizeOutput } from "../core/types";
+import { requireText, skillState } from "./state";
+import { useSkill, type SkillState, type UseSkillConfig } from "./useSkill";
 
-'use client';
+export type UseSummarizeConfig = UseSkillConfig<SummarizeOutput>;
 
-import { useMemo, useCallback } from 'react';
-import { useSkill } from './useSkill';
-import type {
-    SummarizeInput,
-    SummarizeOutput,
-    SkillOptions,
-    ModelTier,
-} from '../core/types';
-
-/**
- * Hook configuration
- */
-export interface UseSummarizeConfig {
-    /** Model tier to use */
-    tier?: ModelTier;
-    /** Auto-load model on mount */
-    autoLoad?: boolean;
-    /** Default maximum summary length */
-    defaultMaxLength?: number;
-    /** Default minimum summary length */
-    defaultMinLength?: number;
-    /** Called on successful summarization */
-    onSuccess?: (result: SummarizeOutput, input: SummarizeInput) => void;
-    /** Called on error */
-    onError?: (error: Error, input: SummarizeInput) => void;
-    /** Called when progress updates */
-    onProgress?: (progress: { progress: number; status: string }) => void;
-}
-
-/**
- * Hook return type
- */
-export interface UseSummarizeReturn {
-    /** Summarize text */
-    summarize: (text: string, options?: SummarizeOptions) => Promise<string>;
-    /** Summarize with full result */
-    summarizeDetailed: (
-        input: SummarizeInput
-    ) => Promise<SummarizeOutput>;
-    /** Summary result */
-    summary: string | null;
-    /** Full result object */
-    result: SummarizeOutput | null;
-    /** Loading state */
-    isLoading: boolean;
-    /** Progress percentage */
-    progress: number;
-    /** Status message */
-    status: string;
-    /** Error if any */
-    error: Error | null;
-    /** Reset state */
-    reset: () => void;
-    /** Abort current operation */
-    abort: () => void;
-}
-
-/**
- * Summarization options
- */
 export interface SummarizeOptions {
-    /** Maximum length of summary */
-    maxLength?: number;
-    /** Minimum length of summary */
-    minLength?: number;
+  /** Maximum new tokens in the summary. Default: 150. */
+  maxLength?: number;
+  /** Minimum new tokens in the summary. Default: 30. */
+  minLength?: number;
+}
+
+export interface UseSummarizeReturn extends SkillState {
+  summarize: (text: string, options?: SummarizeOptions) => Promise<string>;
+  summarizeDetailed: (input: SummarizeInput) => Promise<SummarizeOutput>;
+  summary: string | null;
+  result: SummarizeOutput | null;
 }
 
 /**
- * Validate summarization input
- */
-function validateInput(input: SummarizeInput): string | null {
-    if (!input.text || typeof input.text !== 'string') {
-        return 'Input text is required and must be a string';
-    }
-    if (input.text.trim().length < 50) {
-        return 'Input text must be at least 50 characters for meaningful summarization';
-    }
-    if (input.text.length > 100000) {
-        return 'Input text exceeds maximum length of 100,000 characters';
-    }
-    if (input.maxLength && input.maxLength < 10) {
-        return 'Maximum length must be at least 10 characters';
-    }
-    if (input.minLength && input.maxLength && input.minLength >= input.maxLength) {
-        return 'Minimum length must be less than maximum length';
-    }
-    return null;
-}
-
-/**
- * Transform worker result to SummarizeOutput
- */
-function transformResult(
-    result: unknown,
-    input: SummarizeInput
-): SummarizeOutput {
-    const summaryText = typeof result === 'string'
-        ? result
-        : (result as { summary: string }).summary;
-
-    return {
-        summary: summaryText,
-        originalLength: input.text.length,
-        summaryLength: summaryText.length,
-        compressionRatio: input.text.length / summaryText.length,
-    };
-}
-
-/**
- * useSummarize - Local text summarization hook
- * 
- * Provides offline text summarization using transformer models.
- * All processing happens locally in the browser - no server required.
- * 
- * @features
- * - Zero server costs - runs entirely in browser
- * - 100% privacy - data never leaves device
- * - Smart caching - models download once
- * - Progress tracking - real-time download progress
- * - Configurable length - control summary detail
- * 
+ * Abstractive summarisation with DistilBART / BART-CNN.
+ *
  * @example
- * ```tsx
- * function Summarizer() {
- *   const { summarize, summary, isLoading, progress } = useSummarize({
- *     tier: 'lite',
- *   });
- * 
- *   const handleClick = async () => {
- *     const result = await summarize(longArticle);
- *     console.log(result); // "Article summary..."
- *   };
- * 
- *   return (
- *     <div>
- *       <button onClick={handleClick} disabled={isLoading}>
- *         {isLoading ? `Loading ${progress}%` : 'Summarize'}
- *       </button>
- *       {summary && <p>{summary}</p>}
- *     </div>
- *   );
- * }
- * ```
+ * const { summarize, summary, isLoading } = useSummarize();
+ * await summarize(article, { maxLength: 80 });
  */
 export function useSummarize(config: UseSummarizeConfig = {}): UseSummarizeReturn {
-    const {
-        tier,
-        autoLoad = true,
-        defaultMaxLength = 150,
-        defaultMinLength = 30,
-        onSuccess,
-        onError,
-        onProgress,
-    } = config;
+  const skill = useSkill<SummarizeOutput>("summarize", config);
+  const { perform } = skill;
 
-    const skillConfig = useMemo(
-        () => ({
-            skillType: 'summarization' as const,
-            tier,
-            autoLoad,
-            validateInput,
-            transformResult,
-            onSuccess,
-            onError,
-            onProgress: onProgress
-                ? (p: { progress: number; status: string; message: string }) =>
-                    onProgress({ progress: p.progress, status: p.status })
-                : undefined,
-        }),
-        [tier, autoLoad, onSuccess, onError, onProgress]
-    );
+  const summarizeDetailed = useCallback(
+    (input: SummarizeInput) =>
+      perform(async (run) => {
+        const text = requireText(input.text);
+        const { summary } = await run<{ summary: string }>({
+          text,
+          maxLength: input.maxLength,
+          minLength: input.minLength,
+        });
+        return {
+          summary,
+          originalLength: text.length,
+          summaryLength: summary.length,
+          compressionRatio: summary.length ? text.length / summary.length : 0,
+        };
+      }),
+    [perform],
+  );
 
-    const {
-        execute,
-        result,
-        isLoading,
-        progress,
-        status,
-        error,
-        reset,
-        abort,
-    } = useSkill<SummarizeInput, SummarizeOutput>(skillConfig);
+  const summarize = useCallback(
+    async (text: string, options?: SummarizeOptions) =>
+      (await summarizeDetailed({ text, ...options })).summary,
+    [summarizeDetailed],
+  );
 
-    /**
-     * Simple summarize function - returns just the summary string
-     */
-    const summarize = useCallback(
-        async (text: string, options?: SummarizeOptions): Promise<string> => {
-            const input: SummarizeInput = {
-                text,
-                maxLength: options?.maxLength ?? defaultMaxLength,
-                minLength: options?.minLength ?? defaultMinLength,
-            };
-
-            const output = await execute(input);
-            return output.summary;
-        },
-        [execute, defaultMaxLength, defaultMinLength]
-    );
-
-    /**
-     * Detailed summarize function - returns full result object
-     */
-    const summarizeDetailed = useCallback(
-        async (input: SummarizeInput): Promise<SummarizeOutput> => {
-            const normalizedInput: SummarizeInput = {
-                ...input,
-                maxLength: input.maxLength ?? defaultMaxLength,
-                minLength: input.minLength ?? defaultMinLength,
-            };
-            return execute(normalizedInput);
-        },
-        [execute, defaultMaxLength, defaultMinLength]
-    );
-
-    return {
-        summarize,
-        summarizeDetailed,
-        summary: result?.summary ?? null,
-        result,
-        isLoading,
-        progress,
-        status,
-        error,
-        reset,
-        abort,
-    };
+  return {
+    ...skillState(skill),
+    summarize,
+    summarizeDetailed,
+    summary: skill.result?.summary ?? null,
+    result: skill.result,
+  };
 }
-
-export default useSummarize;

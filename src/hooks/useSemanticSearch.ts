@@ -1,385 +1,156 @@
-/**
- * useSemanticSearch.ts - Local Vector Embeddings Search Hook
- * 
- * Provides semantic search capabilities using local embeddings.
- * Search JSON arrays by meaning, not just keywords.
- * 
- * @xhiti/local-ai
- */
+import { useCallback, useRef, useState } from "react";
+import { cosineSimilarity } from "../core/geometry";
+import type { SemanticSearchOutput, SemanticSearchResult } from "../core/types";
+import { requireText, skillState } from "./state";
+import { useSkill, type RunFn, type SkillState, type UseSkillConfig } from "./useSkill";
 
-'use client';
+type Doc = Record<string, unknown> | string;
 
-import { useMemo, useCallback, useRef, useState, useEffect } from 'react';
-import { useSkill } from './useSkill';
-import { useAIState } from '../provider/LocalAIProvider';
-import type {
-    SemanticSearchInput,
-    SemanticSearchOutput,
-    SemanticSearchResult,
-    ModelTier,
-    ProgressUpdate,
-} from '../core/types';
-
-/**
- * Hook configuration
- */
-export interface UseSemanticSearchConfig {
-    /** Model tier to use */
-    tier?: ModelTier;
-    /** Auto-load model on mount */
-    autoLoad?: boolean;
-    /** Default number of results */
-    defaultTopK?: number;
-    /** Default similarity threshold */
-    defaultThreshold?: number;
-    /** Called on successful search */
-    onSuccess?: (result: SemanticSearchOutput, input: SemanticSearchInput) => void;
-    /** Called on error */
-    onError?: (error: Error, input: SemanticSearchInput) => void;
-}
-
-/**
- * Hook return type
- */
-export interface UseSemanticSearchReturn {
-    /** Search documents by query */
-    search: (
-        query: string,
-        documents: Array<Record<string, unknown>>,
-        options?: SearchOptions
-    ) => Promise<SemanticSearchResult[]>;
-    /** Search with full result */
-    searchDetailed: (input: SemanticSearchInput) => Promise<SemanticSearchOutput>;
-    /** Index documents for faster search */
-    index: (documents: Array<Record<string, unknown>>) => Promise<void>;
-    /** Clear the index */
-    clearIndex: () => void;
-    /** Search results */
-    results: SemanticSearchResult[] | null;
-    /** Full result object */
-    result: SemanticSearchOutput | null;
-    /** Number of indexed documents */
-    indexedCount: number;
-    /** Loading state */
-    isLoading: boolean;
-    /** Progress percentage */
-    progress: number;
-    /** Status message */
-    status: string;
-    /** Error if any */
-    error: Error | null;
-    /** Reset state */
-    reset: () => void;
-}
-
-/**
- * Search options
- */
 export interface SearchOptions {
-    /** Number of results to return */
-    topK?: number;
-    /** Minimum similarity threshold */
-    threshold?: number;
-    /** Fields to search in documents */
-    searchFields?: string[];
+  /** Maximum results. Default: the hook's `defaultTopK` (5). */
+  topK?: number;
+  /** Minimum cosine similarity, -1…1. Default: the hook's `defaultThreshold` (0.3). */
+  threshold?: number;
+  /** Object fields to embed. Default: every string field. */
+  searchFields?: string[];
+}
+
+export interface UseSemanticSearchConfig extends UseSkillConfig<SemanticSearchOutput<Doc>> {
+  defaultTopK?: number;
+  defaultThreshold?: number;
+  /** Documents embedded per worker call. Default: 32. */
+  batchSize?: number;
+}
+
+export interface UseSemanticSearchReturn extends SkillState {
+  /** Search `documents`, or the indexed documents when omitted. */
+  search: <T extends Doc>(
+    query: string,
+    documents?: T[],
+    options?: SearchOptions,
+  ) => Promise<SemanticSearchResult<T>[]>;
+  searchDetailed: <T extends Doc>(
+    query: string,
+    documents?: T[],
+    options?: SearchOptions,
+  ) => Promise<SemanticSearchOutput<T>>;
+  /** Embed documents once so later searches only embed the query. */
+  index: (documents: Doc[], options?: Pick<SearchOptions, "searchFields">) => Promise<void>;
+  clearIndex: () => void;
+  /** Raw embeddings, e.g. to store them yourself. */
+  embed: (texts: string[]) => Promise<number[][]>;
+  indexedCount: number;
+  results: SemanticSearchResult<Doc>[] | null;
+  result: SemanticSearchOutput<Doc> | null;
+}
+
+/** Text used to embed a document. */
+export function documentText(doc: Doc, fields?: string[]): string {
+  if (typeof doc === "string") return doc;
+  const keys = fields ?? Object.keys(doc);
+  return keys
+    .map((k) => doc[k])
+    .filter((v): v is string | number => typeof v === "string" || typeof v === "number")
+    .join(" \n")
+    .trim();
 }
 
 /**
- * Document with pre-computed embedding
- */
-interface IndexedDocument {
-    document: Record<string, unknown>;
-    embedding: number[];
-    index: number;
-}
-
-/**
- * Validate search input
- */
-function validateInput(input: SemanticSearchInput): string | null {
-    if (!input.query || typeof input.query !== 'string') {
-        return 'Search query is required';
-    }
-    if (!input.documents || !Array.isArray(input.documents)) {
-        return 'Documents must be an array';
-    }
-    if (input.documents.length === 0) {
-        return 'Documents array cannot be empty';
-    }
-    if (input.documents.length > 10000) {
-        return 'Maximum 10,000 documents allowed';
-    }
-    return null;
-}
-
-/**
- * Calculate cosine similarity between two vectors
- */
-function cosineSimilarity(a: number[], b: number[]): number {
-    if (a.length !== b.length) return 0;
-
-    let dotProduct = 0;
-    let normA = 0;
-    let normB = 0;
-
-    for (let i = 0; i < a.length; i++) {
-        dotProduct += a[i] * b[i];
-        normA += a[i] * a[i];
-        normB += b[i] * b[i];
-    }
-
-    const denominator = Math.sqrt(normA) * Math.sqrt(normB);
-    return denominator === 0 ? 0 : dotProduct / denominator;
-}
-
-/**
- * Extract text from document for embedding
- */
-function extractDocumentText(
-    doc: Record<string, unknown>,
-    fields?: string[]
-): string {
-    if (fields && fields.length > 0) {
-        return fields
-            .map(f => String(doc[f] ?? ''))
-            .filter(Boolean)
-            .join(' ');
-    }
-
-    return Object.values(doc)
-        .filter(v => typeof v === 'string' || typeof v === 'number')
-        .map(String)
-        .join(' ');
-}
-
-/**
- * useSemanticSearch - Local semantic search hook
- * 
- * Provides semantic search capabilities using local embeddings.
- * Search JSON arrays by meaning, not just keywords.
- * 
- * @features
- * - Meaning-based search
- * - Pre-indexing for fast repeated searches
- * - Configurable similarity threshold
- * - Works with any JSON data
- * 
+ * Meaning-based search over your own data with sentence embeddings.
+ * Embeddings are cached per text, so repeated searches are cheap.
+ *
  * @example
- * ```tsx
- * function SearchDemo() {
- *   const { search, results, index, indexedCount, isLoading } = useSemanticSearch();
- *   const docs = [
- *     { title: 'Machine Learning Guide', content: 'Introduction to ML...' },
- *     { title: 'Cooking Tips', content: 'How to make pasta...' },
- *   ];
- * 
- *   useEffect(() => {
- *     index(docs);
- *   }, []);
- * 
- *   const handleSearch = async () => {
- *     await search('artificial intelligence', docs);
- *   };
- * 
- *   return (
- *     <div>
- *       <p>Indexed: {indexedCount} documents</p>
- *       <button onClick={handleSearch}>Search</button>
- *       {results?.map((r, i) => (
- *         <div key={i}>{r.document.title} ({r.score})</div>
- *       ))}
- *     </div>
- *   );
- * }
- * ```
+ * const { index, search } = useSemanticSearch();
+ * await index(products);
+ * const hits = await search('something warm for winter');
  */
-export function useSemanticSearch(
-    config: UseSemanticSearchConfig = {}
-): UseSemanticSearchReturn {
-    const {
-        tier,
-        autoLoad = true,
-        defaultTopK = 5,
-        defaultThreshold = 0.5,
-        onSuccess,
-        onError,
-    } = config;
+export function useSemanticSearch(config: UseSemanticSearchConfig = {}): UseSemanticSearchReturn {
+  const { defaultTopK = 5, defaultThreshold = 0.3, batchSize = 32 } = config;
+  const skill = useSkill<SemanticSearchOutput<Doc>>("embed", config);
+  const { perform } = skill;
+  const cache = useRef(new Map<string, number[]>());
+  const indexed = useRef<{ docs: Doc[]; vectors: number[][] } | null>(null);
+  const [indexedCount, setIndexedCount] = useState(0);
 
-    const { bridge, isInitialized } = useAIState();
-    const [indexedDocs, setIndexedDocs] = useState<IndexedDocument[]>([]);
-    const embeddingCache = useRef<Map<string, number[]>>(new Map());
+  const embedWith = useCallback(
+    async (run: RunFn, texts: string[]): Promise<number[][]> => {
+      const missing = [...new Set(texts.filter((t) => !cache.current.has(t)))];
+      for (let i = 0; i < missing.length; i += batchSize) {
+        const batch = missing.slice(i, i + batchSize);
+        const { embeddings } = await run<{ embeddings: number[][] }>({ texts: batch });
+        batch.forEach((t, j) => cache.current.set(t, embeddings[j]));
+      }
+      return texts.map((t) => cache.current.get(t)!);
+    },
+    [batchSize],
+  );
 
-    const skillConfig = useMemo(
-        () => ({
-            skillType: 'feature-extraction' as const,
-            tier,
-            autoLoad,
-            validateInput,
-            onSuccess,
-            onError,
-        }),
-        [tier, autoLoad, onSuccess, onError]
-    );
+  const embed = useCallback(
+    (texts: string[]) => perform((run) => embedWith(run, texts), { keepResult: true }),
+    [perform, embedWith],
+  );
 
-    const {
-        execute,
-        result,
-        isLoading,
-        progress,
-        status,
-        error,
-        reset,
-    } = useSkill<SemanticSearchInput, SemanticSearchOutput>(skillConfig);
+  const index = useCallback(
+    async (documents: Doc[], options?: Pick<SearchOptions, "searchFields">) => {
+      const texts = documents.map((d) => documentText(d, options?.searchFields));
+      const vectors = await embed(texts);
+      indexed.current = { docs: documents, vectors };
+      setIndexedCount(documents.length);
+    },
+    [embed],
+  );
 
-    /**
-     * Get embedding for text
-     */
-    const getEmbedding = useCallback(
-        async (text: string): Promise<number[]> => {
-            // Check cache
-            const cached = embeddingCache.current.get(text);
-            if (cached) return cached;
+  const clearIndex = useCallback(() => {
+    indexed.current = null;
+    cache.current.clear();
+    setIndexedCount(0);
+  }, []);
 
-            if (!bridge) {
-                throw new Error('AI provider not initialized');
-            }
+  const searchDetailed = useCallback(
+    <T extends Doc>(query: string, documents?: T[], options: SearchOptions = {}) =>
+      perform(async (run) => {
+        requireText(query, "query");
+        const started = performance.now();
+        let docs: Doc[];
+        let vectors: number[][];
+        if (documents) {
+          docs = documents;
+          vectors = await embedWith(
+            run,
+            documents.map((d) => documentText(d, options.searchFields)),
+          );
+        } else if (indexed.current) {
+          ({ docs, vectors } = indexed.current);
+        } else {
+          throw new Error("Pass documents or call index() first");
+        }
+        const [q] = await embedWith(run, [query]);
+        const threshold = options.threshold ?? defaultThreshold;
+        const results = docs
+          .map((document, i) => ({ document, index: i, score: cosineSimilarity(q, vectors[i]) }))
+          .filter((r) => r.score >= threshold)
+          .sort((a, b) => b.score - a.score)
+          .slice(0, options.topK ?? defaultTopK);
+        return { results, totalDocuments: docs.length, searchTime: performance.now() - started };
+      }) as Promise<SemanticSearchOutput<T>>,
+    [perform, embedWith, defaultThreshold, defaultTopK],
+  );
 
-            const result = await bridge.execute<{ embedding: number[] }>(
-                'execute',
-                {
-                    skillType: 'feature-extraction',
-                    input: { text },
-                    options: {},
-                }
-            );
+  const search = useCallback(
+    async <T extends Doc>(query: string, documents?: T[], options?: SearchOptions) =>
+      (await searchDetailed(query, documents, options)).results,
+    [searchDetailed],
+  );
 
-            const embedding = result.embedding;
-            embeddingCache.current.set(text, embedding);
-            return embedding;
-        },
-        [bridge]
-    );
-
-    /**
-     * Index documents for faster search
-     */
-    const index = useCallback(
-        async (documents: Array<Record<string, unknown>>) => {
-            const indexed: IndexedDocument[] = [];
-
-            for (let i = 0; i < documents.length; i++) {
-                const text = extractDocumentText(documents[i]);
-                const embedding = await getEmbedding(text);
-                indexed.push({
-                    document: documents[i],
-                    embedding,
-                    index: i,
-                });
-            }
-
-            setIndexedDocs(indexed);
-        },
-        [getEmbedding]
-    );
-
-    /**
-     * Clear the index
-     */
-    const clearIndex = useCallback(() => {
-        setIndexedDocs([]);
-        embeddingCache.current.clear();
-    }, []);
-
-    /**
-     * Search documents by query
-     */
-    const search = useCallback(
-        async (
-            query: string,
-            documents: Array<Record<string, unknown>>,
-            options?: SearchOptions
-        ): Promise<SemanticSearchResult[]> => {
-            const topK = options?.topK ?? defaultTopK;
-            const threshold = options?.threshold ?? defaultThreshold;
-            const searchFields = options?.searchFields;
-
-            // Use indexed docs if available and same documents
-            let docsToSearch: IndexedDocument[];
-
-            if (
-                indexedDocs.length === documents.length &&
-                indexedDocs.length > 0
-            ) {
-                docsToSearch = indexedDocs;
-            } else {
-                // Index on the fly
-                docsToSearch = [];
-                for (let i = 0; i < documents.length; i++) {
-                    const text = extractDocumentText(documents[i], searchFields);
-                    const embedding = await getEmbedding(text);
-                    docsToSearch.push({
-                        document: documents[i],
-                        embedding,
-                        index: i,
-                    });
-                }
-            }
-
-            // Get query embedding
-            const queryEmbedding = await getEmbedding(query);
-
-            // Calculate similarities
-            const results = docsToSearch
-                .map((doc) => ({
-                    document: doc.document,
-                    score: cosineSimilarity(queryEmbedding, doc.embedding),
-                    index: doc.index,
-                }))
-                .filter((r) => r.score >= threshold)
-                .sort((a, b) => b.score - a.score)
-                .slice(0, topK);
-
-            return results;
-        },
-        [indexedDocs, getEmbedding, defaultTopK, defaultThreshold]
-    );
-
-    /**
-     * Search with full result
-     */
-    const searchDetailed = useCallback(
-        async (input: SemanticSearchInput): Promise<SemanticSearchOutput> => {
-            const startTime = Date.now();
-
-            const results = await search(input.query, input.documents, {
-                topK: input.topK ?? defaultTopK,
-                threshold: input.threshold ?? defaultThreshold,
-                searchFields: input.searchFields,
-            });
-
-            return {
-                results,
-                totalDocuments: input.documents.length,
-                searchTime: Date.now() - startTime,
-            };
-        },
-        [search, defaultTopK, defaultThreshold]
-    );
-
-    return {
-        search,
-        searchDetailed,
-        index,
-        clearIndex,
-        results: result?.results ?? null,
-        result,
-        indexedCount: indexedDocs.length,
-        isLoading,
-        progress,
-        status,
-        error,
-        reset,
-    };
+  return {
+    ...skillState(skill),
+    search,
+    searchDetailed,
+    index,
+    clearIndex,
+    embed,
+    indexedCount,
+    results: skill.result?.results ?? null,
+    result: skill.result,
+  };
 }
-
-export default useSemanticSearch;

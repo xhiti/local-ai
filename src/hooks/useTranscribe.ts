@@ -1,322 +1,127 @@
-/**
- * useTranscribe.ts - Local Speech Recognition Hook
- * 
- * Provides offline speech-to-text using Whisper models.
- * Supports 100+ languages, filler word removal, and word timestamps.
- * 
- * @xhiti/local-ai
- */
+import { useCallback, useEffect, useRef, useState } from "react";
+import { decodeAudio } from "../core/media";
+import type { AudioInput, TranscribeOutput } from "../core/types";
+import { skillState } from "./state";
+import { useSkill, type SkillState, type UseSkillConfig } from "./useSkill";
 
-'use client';
-
-import { useMemo, useCallback } from 'react';
-import { useSkill } from './useSkill';
-import type {
-    TranscribeInput,
-    TranscribeOutput,
-    ModelTier,
-} from '../core/types';
-
-/**
- * Hook configuration
- */
-export interface UseTranscribeConfig {
-    /** Model tier to use */
-    tier?: ModelTier;
-    /** Auto-load model on mount */
-    autoLoad?: boolean;
-    /** Default language (auto-detect if not provided) */
-    defaultLanguage?: string;
-    /** Remove filler words by default */
-    removeFillersByDefault?: boolean;
-    /** Called on successful transcription */
-    onSuccess?: (result: TranscribeOutput, input: TranscribeInput) => void;
-    /** Called on error */
-    onError?: (error: Error, input: TranscribeInput) => void;
-}
-
-/**
- * Hook return type
- */
-export interface UseTranscribeReturn {
-    /** Transcribe audio */
-    transcribe: (
-        audio: string | ArrayBuffer | Blob,
-        options?: TranscribeOptions
-    ) => Promise<string>;
-    /** Transcribe with full result */
-    transcribeDetailed: (input: TranscribeInput) => Promise<TranscribeOutput>;
-    /** Transcribe from microphone */
-    transcribeFromMic: (durationMs?: number) => Promise<string>;
-    /** Transcription result */
-    transcript: string | null;
-    /** Full result object */
-    result: TranscribeOutput | null;
-    /** Loading state */
-    isLoading: boolean;
-    /** Progress percentage */
-    progress: number;
-    /** Status message */
-    status: string;
-    /** Error if any */
-    error: Error | null;
-    /** Reset state */
-    reset: () => void;
-    /** Abort current operation */
-    abort: () => void;
-}
-
-/**
- * Transcription options
- */
 export interface TranscribeOptions {
-    /** Language code */
-    language?: string;
-    /** Remove filler words */
-    removeFillers?: boolean;
-    /** Add punctuation */
-    addPunctuation?: boolean;
-    /** Enable word timestamps */
-    wordTimestamps?: boolean;
+  /** Spoken language, e.g. `english`, `albanian` or `sq`. Default: auto-detect. */
+  language?: string;
+  /** `translate` outputs English regardless of the spoken language. */
+  task?: "transcribe" | "translate";
+  /** Return segment timestamps in `chunks`. */
+  timestamps?: boolean;
+  /** Remove "um", "uh" and similar fillers. */
+  removeFillers?: boolean;
+}
+
+export interface UseTranscribeConfig extends UseSkillConfig<TranscribeOutput>, TranscribeOptions {}
+
+export interface UseTranscribeReturn extends SkillState {
+  transcribe: (audio: AudioInput, options?: TranscribeOptions) => Promise<string>;
+  transcribeDetailed: (audio: AudioInput, options?: TranscribeOptions) => Promise<TranscribeOutput>;
+  /** Record from the microphone, then transcribe. Stops after `maxDurationMs` or `stopRecording()`. */
+  transcribeFromMic: (maxDurationMs?: number, options?: TranscribeOptions) => Promise<string>;
+  stopRecording: () => void;
+  isRecording: boolean;
+  transcript: string | null;
+  result: TranscribeOutput | null;
+}
+
+const FILLERS = /\b(?:um+|uh+|erm+|hmm+)\b[,.]?\s*/gi;
+
+export function stripFillers(text: string): string {
+  return text
+    .replace(FILLERS, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
 }
 
 /**
- * Validate transcription input
- */
-function validateInput(input: TranscribeInput): string | null {
-    if (!input.audio) {
-        return 'Audio data is required';
-    }
-    return null;
-}
-
-/**
- * Transform worker result to TranscribeOutput
- */
-function transformResult(
-    result: unknown,
-    input: TranscribeInput
-): TranscribeOutput {
-    const data = result as {
-        text: string;
-        chunks?: Array<{ text: string; start: number; end: number }>;
-        detectedLanguage?: string;
-    };
-
-    // Convert chunks to words if available
-    const words = data.chunks?.flatMap((chunk) => {
-        const wordsInChunk = chunk.text.trim().split(/\s+/);
-        const duration = chunk.end - chunk.start;
-        const wordDuration = duration / wordsInChunk.length;
-
-        return wordsInChunk.map((word, i) => ({
-            word,
-            start: chunk.start + i * wordDuration,
-            end: chunk.start + (i + 1) * wordDuration,
-            confidence: 0.9,
-        }));
-    });
-
-    return {
-        text: data.text,
-        detectedLanguage: data.detectedLanguage,
-        segments: data.chunks,
-        words,
-        fillersRemoved: input.removeFillers,
-    };
-}
-
-/**
- * useTranscribe - Local speech recognition hook
- * 
- * Provides offline speech-to-text using Whisper models.
- * All processing happens locally in the browser.
- * 
- * @features
- * - 100+ languages supported
- * - Automatic language detection
- * - Word-level timestamps
- * - Filler word removal
- * - Microphone input support
- * 
+ * Speech-to-text with Whisper. Accepts files, blobs, URLs, `AudioBuffer`s or
+ * 16 kHz samples; audio is decoded and resampled on the main thread.
+ *
  * @example
- * ```tsx
- * function Transcriber() {
- *   const { transcribe, transcribeFromMic, transcript, isLoading } = useTranscribe();
- * 
- *   const handleFile = async (file: File) => {
- *     const text = await transcribe(await file.arrayBuffer());
- *     console.log(text);
- *   };
- * 
- *   const handleMic = async () => {
- *     const text = await transcribeFromMic(5000); // 5 seconds
- *     console.log(text);
- *   };
- * 
- *   return (
- *     <div>
- *       <input type="file" accept="audio/*" onChange={e => handleFile(e.target.files[0])} />
- *       <button onClick={handleMic} disabled={isLoading}>
- *         Record 5 seconds
- *       </button>
- *       {transcript && <p>{transcript}</p>}
- *     </div>
- *   );
- * }
- * ```
+ * const { transcribeFromMic, stopRecording, isRecording, transcript } = useTranscribe();
  */
 export function useTranscribe(config: UseTranscribeConfig = {}): UseTranscribeReturn {
-    const {
-        tier,
-        autoLoad = false, // Don't auto-load by default due to model size
-        defaultLanguage,
-        removeFillersByDefault = false,
-        onSuccess,
-        onError,
-    } = config;
+  const skill = useSkill<TranscribeOutput>("transcribe", config);
+  const { perform } = skill;
+  const defaults = useRef<TranscribeOptions>(config);
+  defaults.current = config;
+  const recorder = useRef<MediaRecorder | null>(null);
+  const [isRecording, setIsRecording] = useState(false);
 
-    const skillConfig = useMemo(
-        () => ({
-            skillType: 'speech-recognition' as const,
-            tier,
-            autoLoad,
-            validateInput,
-            transformResult,
-            onSuccess,
-            onError,
-        }),
-        [tier, autoLoad, onSuccess, onError]
-    );
-
-    const {
-        execute,
-        result,
-        isLoading,
-        progress,
-        status,
-        error,
-        reset,
-        abort,
-    } = useSkill<TranscribeInput, TranscribeOutput>(skillConfig);
-
-    /**
-     * Convert Blob to ArrayBuffer
-     */
-    const blobToArrayBuffer = useCallback(async (blob: Blob): Promise<ArrayBuffer> => {
-        return new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(reader.result as ArrayBuffer);
-            reader.onerror = reject;
-            reader.readAsArrayBuffer(blob);
-        });
-    }, []);
-
-    /**
-     * Transcribe audio - returns just the text
-     */
-    const transcribe = useCallback(
-        async (
-            audio: string | ArrayBuffer | Blob,
-            options?: TranscribeOptions
-        ): Promise<string> => {
-            let audioData: string | ArrayBuffer;
-
-            if (audio instanceof Blob) {
-                audioData = await blobToArrayBuffer(audio);
-            } else {
-                audioData = audio;
+  const transcribeDetailed = useCallback(
+    (audio: AudioInput, options?: TranscribeOptions) =>
+      perform(async (run) => {
+        const opts = { ...defaults.current, ...options };
+        const samples = await decodeAudio(audio);
+        if (!samples.length) throw new Error("The audio is empty");
+        const copy = new Float32Array(samples);
+        const out = await run<TranscribeOutput>(
+          { audio: copy, language: opts.language, task: opts.task, timestamps: opts.timestamps },
+          [copy.buffer],
+        );
+        return opts.removeFillers
+          ? {
+              ...out,
+              text: stripFillers(out.text),
+              chunks: out.chunks?.map((c) => ({ ...c, text: stripFillers(c.text) })),
             }
+          : out;
+      }),
+    [perform],
+  );
 
-            const input: TranscribeInput = {
-                audio: audioData,
-                language: options?.language ?? defaultLanguage,
-                removeFillers: options?.removeFillers ?? removeFillersByDefault,
-                addPunctuation: options?.addPunctuation ?? true,
-                wordTimestamps: options?.wordTimestamps ?? false,
-            };
+  const transcribe = useCallback(
+    async (audio: AudioInput, options?: TranscribeOptions) =>
+      (await transcribeDetailed(audio, options)).text,
+    [transcribeDetailed],
+  );
 
-            const output = await execute(input);
-            return output.text;
-        },
-        [execute, defaultLanguage, removeFillersByDefault, blobToArrayBuffer]
-    );
+  const stopRecording = useCallback(() => {
+    if (recorder.current?.state === "recording") recorder.current.stop();
+  }, []);
 
-    /**
-     * Transcribe with full result
-     */
-    const transcribeDetailed = useCallback(
-        async (input: TranscribeInput): Promise<TranscribeOutput> => {
-            const normalizedInput: TranscribeInput = {
-                ...input,
-                language: input.language ?? defaultLanguage,
-                removeFillers: input.removeFillers ?? removeFillersByDefault,
-            };
-            return execute(normalizedInput);
-        },
-        [execute, defaultLanguage, removeFillersByDefault]
-    );
+  const transcribeFromMic = useCallback(
+    async (maxDurationMs = 10_000, options?: TranscribeOptions) => {
+      if (!navigator.mediaDevices?.getUserMedia)
+        throw new Error("Microphone access is not available");
+      if (recorder.current?.state === "recording") throw new Error("Already recording");
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        const rec = new MediaRecorder(stream);
+        const parts: Blob[] = [];
+        const timer = setTimeout(() => rec.state === "recording" && rec.stop(), maxDurationMs);
+        rec.ondataavailable = (e) => e.data.size && parts.push(e.data);
+        rec.onerror = () => reject(new Error("Recording failed"));
+        rec.onstop = () => {
+          clearTimeout(timer);
+          stream.getTracks().forEach((t) => t.stop());
+          recorder.current = null;
+          setIsRecording(false);
+          resolve(new Blob(parts, { type: rec.mimeType }));
+        };
+        recorder.current = rec;
+        setIsRecording(true);
+        rec.start();
+      });
+      return transcribe(blob, options);
+    },
+    [transcribe],
+  );
 
-    /**
-     * Transcribe from microphone
-     */
-    const transcribeFromMic = useCallback(
-        async (durationMs: number = 5000): Promise<string> => {
-            // Request microphone access
-            const stream = await navigator.mediaDevices.getUserMedia({
-                audio: {
-                    channelCount: 1,
-                    sampleRate: 16000,
-                },
-            });
+  useEffect(() => () => stopRecording(), [stopRecording]);
 
-            const mediaRecorder = new MediaRecorder(stream, {
-                mimeType: 'audio/webm',
-            });
-
-            const chunks: Blob[] = [];
-
-            return new Promise((resolve, reject) => {
-                mediaRecorder.ondataavailable = (e) => {
-                    chunks.push(e.data);
-                };
-
-                mediaRecorder.onstop = async () => {
-                    const blob = new Blob(chunks, { type: 'audio/webm' });
-                    stream.getTracks().forEach((track) => track.stop());
-
-                    try {
-                        const text = await transcribe(blob);
-                        resolve(text);
-                    } catch (error) {
-                        reject(error);
-                    }
-                };
-
-                mediaRecorder.onerror = (event) => {
-                    reject(new Error('Recording failed'));
-                };
-
-                mediaRecorder.start();
-                setTimeout(() => mediaRecorder.stop(), durationMs);
-            });
-        },
-        [transcribe]
-    );
-
-    return {
-        transcribe,
-        transcribeDetailed,
-        transcribeFromMic,
-        transcript: result?.text ?? null,
-        result,
-        isLoading,
-        progress,
-        status,
-        error,
-        reset,
-        abort,
-    };
+  return {
+    ...skillState(skill),
+    transcribe,
+    transcribeDetailed,
+    transcribeFromMic,
+    stopRecording,
+    isRecording,
+    transcript: skill.result?.text ?? null,
+    result: skill.result,
+  };
 }
-
-export default useTranscribe;
