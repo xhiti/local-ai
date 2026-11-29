@@ -1,247 +1,106 @@
-/**
- * useTranslate.ts - Local Translation Hook
- * 
- * Provides offline translation supporting 100+ languages using NLLB models.
- * All processing happens locally - no API calls required.
- * 
- * @xhiti/local-ai
- */
+import { useCallback } from "react";
+import type { TranslateInput, TranslateOutput } from "../core/types";
+import { requireText, skillState } from "./state";
+import { useSkill, type SkillState, type UseSkillConfig } from "./useSkill";
 
-'use client';
-
-import { useMemo, useCallback } from 'react';
-import { useSkill } from './useSkill';
-import type {
-    TranslateInput,
-    TranslateOutput,
-    ModelTier,
-} from '../core/types';
-
-/**
- * Hook configuration
- */
-export interface UseTranslateConfig {
-    /** Model tier to use */
-    tier?: ModelTier;
-    /** Auto-load model on mount */
-    autoLoad?: boolean;
-    /** Default target language */
-    defaultTargetLang?: string;
-    /** Called on successful translation */
-    onSuccess?: (result: TranslateOutput, input: TranslateInput) => void;
-    /** Called on error */
-    onError?: (error: Error, input: TranslateInput) => void;
-}
-
-/**
- * Hook return type
- */
-export interface UseTranslateReturn {
-    /** Translate text */
-    translate: (
-        text: string,
-        targetLang: string,
-        sourceLang?: string
-    ) => Promise<string>;
-    /** Translate with full result */
-    translateDetailed: (input: TranslateInput) => Promise<TranslateOutput>;
-    /** Translation result */
-    translation: string | null;
-    /** Full result object */
-    result: TranslateOutput | null;
-    /** Loading state */
-    isLoading: boolean;
-    /** Progress percentage */
-    progress: number;
-    /** Status message */
-    status: string;
-    /** Error if any */
-    error: Error | null;
-    /** Reset state */
-    reset: () => void;
-    /** Abort current operation */
-    abort: () => void;
-}
-
-/**
- * Validate translation input
- */
-function validateInput(input: TranslateInput): string | null {
-    if (!input.text || typeof input.text !== 'string') {
-        return 'Input text is required and must be a string';
-    }
-    if (input.text.trim().length === 0) {
-        return 'Input text cannot be empty';
-    }
-    if (input.text.length > 50000) {
-        return 'Input text exceeds maximum length of 50,000 characters';
-    }
-    if (!input.targetLang) {
-        return 'Target language is required';
-    }
-    return null;
-}
-
-/**
- * Transform worker result to TranslateOutput
- */
-function transformResult(
-    result: unknown,
-    input: TranslateInput
-): TranslateOutput {
-    const data = result as { translation: string; detectedLanguage?: string };
-
-    return {
-        translation: data.translation,
-        detectedSourceLang: data.detectedLanguage,
-        confidence: 0.9, // Placeholder - could be enhanced
-    };
-}
-
-/**
- * useTranslate - Local translation hook
- * 
- * Provides offline translation supporting 100+ languages.
- * All processing happens locally in the browser using NLLB models.
- * 
- * @features
- * - 100+ languages supported
- * - Auto language detection
- * - Zero server costs
- * - 100% privacy
- * 
- * @example
- * ```tsx
- * function Translator() {
- *   const { translate, translation, isLoading } = useTranslate();
- * 
- *   const handleTranslate = async () => {
- *     const result = await translate('Hello world', 'fra');
- *     console.log(result); // "Bonjour le monde"
- *   };
- * 
- *   return (
- *     <button onClick={handleTranslate} disabled={isLoading}>
- *       Translate to French
- *     </button>
- *   );
- * }
- * ```
- */
-export function useTranslate(config: UseTranslateConfig = {}): UseTranslateReturn {
-    const {
-        tier,
-        autoLoad = true,
-        defaultTargetLang,
-        onSuccess,
-        onError,
-    } = config;
-
-    const skillConfig = useMemo(
-        () => ({
-            skillType: 'translation' as const,
-            tier,
-            autoLoad,
-            validateInput,
-            transformResult,
-            onSuccess,
-            onError,
-        }),
-        [tier, autoLoad, onSuccess, onError]
-    );
-
-    const {
-        execute,
-        result,
-        isLoading,
-        progress,
-        status,
-        error,
-        reset,
-        abort,
-    } = useSkill<TranslateInput, TranslateOutput>(skillConfig);
-
-    /**
-     * Simple translate function - returns just the translation string
-     */
-    const translate = useCallback(
-        async (
-            text: string,
-            targetLang: string,
-            sourceLang?: string
-        ): Promise<string> => {
-            const input: TranslateInput = {
-                text,
-                targetLang: targetLang ?? defaultTargetLang ?? 'eng_Latn',
-                sourceLang,
-            };
-
-            const output = await execute(input);
-            return output.translation;
-        },
-        [execute, defaultTargetLang]
-    );
-
-    /**
-     * Detailed translate function - returns full result object
-     */
-    const translateDetailed = useCallback(
-        async (input: TranslateInput): Promise<TranslateOutput> => {
-            const normalizedInput: TranslateInput = {
-                ...input,
-                targetLang: input.targetLang ?? defaultTargetLang ?? 'eng_Latn',
-            };
-            return execute(normalizedInput);
-        },
-        [execute, defaultTargetLang]
-    );
-
-    return {
-        translate,
-        translateDetailed,
-        translation: result?.translation ?? null,
-        result,
-        isLoading,
-        progress,
-        status,
-        error,
-        reset,
-        abort,
-    };
-}
-
-/**
- * Language code mapping for common languages
- * Uses NLLB language codes
- */
+/** Common NLLB-200 language codes. Any FLORES-200 code works. */
 export const LANGUAGE_CODES = {
-    albanian: 'als_Latn',
-    english: 'eng_Latn',
-    spanish: 'spa_Latn',
-    french: 'fra_Latn',
-    german: 'deu_Latn',
-    italian: 'ita_Latn',
-    portuguese: 'por_Latn',
-    russian: 'rus_Cyrl',
-    chinese: 'zho_Hans',
-    japanese: 'jpn_Jpan',
-    korean: 'kor_Hang',
-    arabic: 'ara_Arab',
-    hindi: 'hin_Deva',
-    bengali: 'ben_Beng',
-    turkish: 'tur_Latn',
-    vietnamese: 'vie_Latn',
-    thai: 'tha_Thai',
-    dutch: 'nld_Latn',
-    polish: 'pol_Latn',
-    ukrainian: 'ukr_Cyrl',
-    greek: 'ell_Grek',
-    hebrew: 'heb_Hebr',
-    indonesian: 'ind_Latn',
-    swedish: 'swe_Latn',
-    norwegian: 'nob_Latn',
-    danish: 'dan_Latn',
-    finnish: 'fin_Latn',
+  albanian: "als_Latn",
+  arabic: "arb_Arab",
+  bengali: "ben_Beng",
+  chinese: "zho_Hans",
+  chineseTraditional: "zho_Hant",
+  czech: "ces_Latn",
+  danish: "dan_Latn",
+  dutch: "nld_Latn",
+  english: "eng_Latn",
+  finnish: "fin_Latn",
+  french: "fra_Latn",
+  german: "deu_Latn",
+  greek: "ell_Grek",
+  hebrew: "heb_Hebr",
+  hindi: "hin_Deva",
+  hungarian: "hun_Latn",
+  indonesian: "ind_Latn",
+  italian: "ita_Latn",
+  japanese: "jpn_Jpan",
+  korean: "kor_Hang",
+  norwegian: "nob_Latn",
+  persian: "pes_Arab",
+  polish: "pol_Latn",
+  portuguese: "por_Latn",
+  romanian: "ron_Latn",
+  russian: "rus_Cyrl",
+  serbian: "srp_Cyrl",
+  spanish: "spa_Latn",
+  swahili: "swh_Latn",
+  swedish: "swe_Latn",
+  thai: "tha_Thai",
+  turkish: "tur_Latn",
+  ukrainian: "ukr_Cyrl",
+  urdu: "urd_Arab",
+  vietnamese: "vie_Latn",
 } as const;
 
-export default useTranslate;
+export interface UseTranslateConfig extends UseSkillConfig<TranslateOutput> {
+  /** Source language when a call does not pass one. Default: `eng_Latn`. */
+  defaultSourceLang?: string;
+}
+
+export interface UseTranslateReturn extends SkillState {
+  translate: (text: string, targetLang: string, sourceLang?: string) => Promise<string>;
+  translateDetailed: (input: TranslateInput) => Promise<TranslateOutput>;
+  translation: string | null;
+  result: TranslateOutput | null;
+}
+
+const FLORES_CODE = /^[a-z]{3}_[A-Z][a-z]{3}$/;
+
+/**
+ * Translation between 200 languages with NLLB-200 (distilled 600M).
+ *
+ * @example
+ * const { translate } = useTranslate();
+ * await translate('Good morning', LANGUAGE_CODES.albanian);
+ */
+export function useTranslate(config: UseTranslateConfig = {}): UseTranslateReturn {
+  const { defaultSourceLang = LANGUAGE_CODES.english } = config;
+  const skill = useSkill<TranslateOutput>("translate", config);
+  const { perform } = skill;
+
+  const translateDetailed = useCallback(
+    (input: TranslateInput) =>
+      perform(async (run) => {
+        const text = requireText(input.text);
+        const sourceLang = input.sourceLang ?? defaultSourceLang;
+        for (const code of [sourceLang, input.targetLang]) {
+          if (!FLORES_CODE.test(code)) {
+            throw new TypeError(
+              `"${code}" is not an NLLB language code (expected e.g. "fra_Latn")`,
+            );
+          }
+        }
+        const { translation } = await run<{ translation: string }>({
+          text,
+          sourceLang,
+          targetLang: input.targetLang,
+        });
+        return { translation, sourceLang, targetLang: input.targetLang };
+      }),
+    [perform, defaultSourceLang],
+  );
+
+  const translate = useCallback(
+    async (text: string, targetLang: string, sourceLang?: string) =>
+      (await translateDetailed({ text, targetLang, sourceLang })).translation,
+    [translateDetailed],
+  );
+
+  return {
+    ...skillState(skill),
+    translate,
+    translateDetailed,
+    translation: skill.result?.translation ?? null,
+    result: skill.result,
+  };
+}

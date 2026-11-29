@@ -1,378 +1,189 @@
-/**
- * useSkill.ts - Base Hook for All AI Skills
- * 
- * Provides a consistent, type-safe API for all AI skills.
- * Handles model loading, execution, and state management.
- * 
- * @xhiti/local-ai
- */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { slotKey } from "../core/engine";
+import type { LoadProgress, ModelTier, SkillStatus, SkillType } from "../core/types";
+import { useAIState, useLocalAIEngine } from "../provider/LocalAIProvider";
 
-'use client';
-
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type {
-    SkillState,
-    SkillStatus,
-    SkillOptions,
-    SkillType,
-    ModelTier,
-    ProgressUpdate,
-} from '../core/types';
-import { useAIState } from '../provider/LocalAIProvider';
-
-/**
- * Skill hook configuration
- */
-export interface UseSkillConfig<TInput, TOutput> {
-    /** Skill type identifier */
-    skillType: SkillType;
-    /** Default options for this skill */
-    defaultOptions?: SkillOptions;
-    /** Model tier to use */
-    tier?: ModelTier;
-    /** Auto-load model on mount */
-    autoLoad?: boolean;
-    /** Transform result before returning */
-    transformResult?: (result: unknown, input: TInput) => TOutput;
-    /** Validate input before execution */
-    validateInput?: (input: TInput) => string | boolean | null;
-    /** Called on successful execution */
-    onSuccess?: (result: TOutput, input: TInput) => void;
-    /** Called on error */
-    onError?: (error: Error, input: TInput) => void;
-    /** Called when execution starts */
-    onStart?: (input: TInput) => void;
-    /** Called when progress updates */
-    onProgress?: (progress: ProgressUpdate) => void;
+export interface UseSkillConfig<TResult> {
+  /** Model tier. Default: the provider's `defaultTier`. */
+  tier?: ModelTier;
+  /** Download the model as soon as the hook mounts. Default: `false`. */
+  autoLoad?: boolean;
+  onSuccess?: (result: TResult) => void;
+  onError?: (error: Error) => void;
+  onProgress?: (progress: LoadProgress) => void;
 }
 
-/**
- * Skill hook return type
- */
-export interface UseSkillReturn<TInput, TOutput> {
-    /** Execute the skill */
-    execute: (input: TInput, options?: SkillOptions) => Promise<TOutput>;
-    /** Current result */
-    result: TOutput | null;
-    /** Loading state */
-    isLoading: boolean;
-    /** Progress percentage (0-100) */
-    progress: number;
-    /** Current status */
-    status: SkillStatus;
-    /** Error if any */
-    error: Error | null;
-    /** Whether the model is cached */
-    isCached: boolean;
-    /** Reset the skill state */
-    reset: () => void;
-    /** Abort current execution */
-    abort: () => void;
-    /** Estimated time remaining */
-    eta: number | undefined;
+/** Send one payload to the skill's model in the worker. */
+export type RunFn = <T>(input: unknown, transfer?: Transferable[]) => Promise<T>;
+
+/** State every skill hook exposes. */
+export interface SkillState {
+  status: SkillStatus;
+  /** Model download progress, 0–100. */
+  progress: number;
+  /** `true` while the model downloads or a call is running. */
+  isLoading: boolean;
+  /** The model is in memory; calls start immediately. */
+  isReady: boolean;
+  error: Error | null;
+  /** Download and initialise the model now. */
+  load: () => Promise<void>;
+  /** Ignore the in-flight call (its result is discarded). */
+  abort: () => void;
+  /** Clear result and error. */
+  reset: () => void;
 }
 
-/**
- * Create initial skill state
- */
-function createInitialSkillState<T>(): SkillState<T> {
-    return {
-        result: null,
-        isLoading: false,
-        progress: 0,
-        status: 'idle',
-        error: null,
-        isCached: false,
-    };
+export interface UseSkillReturn<TResult> extends SkillState {
+  result: TResult | null;
+  /**
+   * Run a task against the model. Handles loading, status, errors,
+   * cancellation and stale results; the latest call wins.
+   */
+  perform: PerformFn<TResult>;
 }
 
-/**
- * useSkill - Base hook for all AI skills
- * 
- * Features:
- * - Type-safe execution with generics
- * - Automatic model loading
- * - Progress tracking
- * - Error handling
- * - Abort support
- * - Result transformation
- * - Input validation
- * 
- * @example
- * ```tsx
- * const { execute, result, isLoading, progress } = useSkill<SummarizeInput, SummarizeOutput>({
- *   skillType: 'summarization',
- *   tier: 'lite',
- * });
- * 
- * const summary = await execute({ text: 'Long text...' });
- * ```
- */
-export function useSkill<TInput, TOutput>(
-    config: UseSkillConfig<TInput, TOutput>
-): UseSkillReturn<TInput, TOutput> {
-    const {
-        skillType,
-        defaultOptions,
-        tier: configTier,
-        autoLoad = true,
-        transformResult,
-        validateInput,
-        onSuccess,
-        onError,
-        onStart,
-        onProgress,
-    } = config;
+export interface PerformFn<TResult> {
+  (task: (run: RunFn, signal: AbortSignal) => Promise<TResult>): Promise<TResult>;
+  /** `keepResult`: track status and errors but leave `result` untouched. */
+  <R>(
+    task: (run: RunFn, signal: AbortSignal) => Promise<R>,
+    options: { keepResult: true },
+  ): Promise<R>;
+}
 
-    const {
-        isInitialized,
-        bridge,
-        loadModel,
-        isModelLoaded,
-        defaultTier,
-        debug,
-    } = useAIState();
+/** Run a user callback without letting its exceptions change the call's outcome. */
+function notify(callback: () => void) {
+  try {
+    callback();
+  } catch (error) {
+    queueMicrotask(() => {
+      throw error;
+    });
+  }
+}
 
-    const tier = configTier ?? defaultTier;
-    const [state, setState] = useState<SkillState<TOutput>>(createInitialSkillState);
-    const abortControllerRef = useRef<AbortController | null>(null);
-    const executeIdRef = useRef(0);
+const isAbort = (error: unknown) => error instanceof Error && error.name === "AbortError";
 
-    /**
-     * Log debug messages
-     */
-    const log = useCallback(
-        (...args: unknown[]) => {
-            if (debug) {
-                console.log(`[useSkill:${skillType}]`, ...args);
-            }
-        },
-        [debug, skillType]
-    );
+/** Building block for every skill hook; usable directly for custom skills. */
+export function useSkill<TResult>(
+  skill: SkillType,
+  config: UseSkillConfig<TResult> = {},
+): UseSkillReturn<TResult> {
+  const engine = useLocalAIEngine();
+  const snapshot = useAIState();
+  const tier = config.tier ?? snapshot.defaultTier;
+  const model = snapshot.models[slotKey(skill, tier)];
 
-    /**
-     * Handle progress updates
-     */
-    const handleProgress = useCallback(
-        (progress: ProgressUpdate) => {
-            setState((prev) => ({
-                ...prev,
-                progress: progress.progress,
-                status: progress.status,
-                eta: progress.eta,
-            }));
+  const [result, setResult] = useState<TResult | null>(null);
+  const [error, setError] = useState<Error | null>(null);
+  const [running, setRunning] = useState(false);
+  const [settled, setSettled] = useState<"success" | "error" | null>(null);
 
-            if (onProgress) {
-                onProgress(progress);
-            }
-        },
-        [onProgress]
-    );
+  const generation = useRef(0);
+  const controller = useRef<AbortController | null>(null);
+  const callbacks = useRef(config);
+  callbacks.current = config;
 
-    /**
-     * Load the model for this skill
-     */
-    const ensureModelLoaded = useCallback(async () => {
-        if (!isInitialized) {
-            throw new Error('AI provider not initialized');
+  const load = useCallback(async () => {
+    if (!engine) throw new Error("LocalAIProvider has not started yet");
+    await engine.load(skill, tier, (p) => callbacks.current.onProgress?.(p));
+  }, [engine, skill, tier]);
+
+  const perform = useCallback(
+    async (
+      task: (run: RunFn, signal: AbortSignal) => Promise<unknown>,
+      options?: { keepResult?: boolean },
+    ) => {
+      if (!engine) throw new Error("LocalAIProvider has not started yet");
+      controller.current?.abort();
+      const ac = new AbortController();
+      controller.current = ac;
+      const id = ++generation.current;
+      const current = () => id === generation.current;
+
+      setRunning(true);
+      setError(null);
+      setSettled(null);
+
+      const run: RunFn = (input, transfer) =>
+        engine.run(skill, input, {
+          tier,
+          signal: ac.signal,
+          transfer,
+          onProgress: (p) => callbacks.current.onProgress?.(p),
+        });
+
+      let value: unknown;
+      try {
+        value = await task(run, ac.signal);
+        ac.signal.throwIfAborted?.();
+      } catch (raw) {
+        const err = raw instanceof Error ? raw : new Error(String(raw));
+        if (current()) {
+          setRunning(false);
+          if (!isAbort(err)) {
+            setError(err);
+            setSettled("error");
+            notify(() => callbacks.current.onError?.(err));
+          }
         }
-
-        if (!isModelLoaded(skillType)) {
-            log('Loading model...');
-            setState((prev) => ({
-                ...prev,
-                isLoading: true,
-                status: 'loading',
-                progress: 0,
-            }));
-
-            await loadModel(skillType, tier, handleProgress);
+        throw err;
+      }
+      if (current()) {
+        setSettled("success");
+        setRunning(false);
+        if (!options?.keepResult) {
+          setResult(value as TResult);
+          notify(() => callbacks.current.onSuccess?.(value as TResult));
         }
-    }, [isInitialized, isModelLoaded, skillType, loadModel, tier, handleProgress, log]);
+      }
+      return value;
+    },
+    [engine, skill, tier],
+  ) as PerformFn<TResult>;
 
-    /**
-     * Execute the skill
-     */
-    const execute = useCallback(
-        async (input: TInput, options?: SkillOptions): Promise<TOutput> => {
-            const executeId = ++executeIdRef.current;
+  const abort = useCallback(() => {
+    controller.current?.abort();
+    generation.current++;
+    setRunning(false);
+  }, []);
 
-            log('Executing...', { input, options });
+  const reset = useCallback(() => {
+    abort();
+    setResult(null);
+    setError(null);
+    setSettled(null);
+  }, [abort]);
 
-            // Validate input
-            if (validateInput) {
-                const validation = validateInput(input);
-                if (validation === false || typeof validation === 'string') {
-                    const error = new Error(
-                        typeof validation === 'string'
-                            ? validation
-                            : 'Input validation failed'
-                    );
-                    setState((prev) => ({
-                        ...prev,
-                        error,
-                        status: 'error',
-                        isLoading: false,
-                    }));
-                    onError?.(error, input);
-                    throw error;
-                }
-            }
+  useEffect(() => {
+    if (config.autoLoad && engine) load().catch(() => {});
+  }, [config.autoLoad, engine, load]);
 
-            // Create abort controller
-            abortControllerRef.current = new AbortController();
+  useEffect(() => () => controller.current?.abort(), []);
 
-            try {
-                // Ensure model is loaded
-                await ensureModelLoaded();
-
-                // Check if aborted
-                if (abortControllerRef.current.signal.aborted) {
-                    throw new Error('Execution aborted');
-                }
-
-                // Check if this execute call is still the latest
-                if (executeId !== executeIdRef.current) {
-                    throw new Error('Superseded by newer execution');
-                }
-
-                // Update state
-                setState((prev) => ({
-                    ...prev,
-                    isLoading: true,
-                    status: 'executing',
-                    progress: 0,
-                    error: null,
-                }));
-
-                onStart?.(input);
-
-                // Execute on worker
-                const mergedOptions = { ...defaultOptions, ...options };
-                const result = await bridge!.execute<TOutput>(
-                    'execute',
-                    {
-                        skillType,
-                        input,
-                        options: mergedOptions,
-                    },
-                    {
-                        signal: abortControllerRef.current.signal,
-                        onProgress: handleProgress,
-                    }
-                );
-
-                // Check if this execute call is still the latest
-                if (executeId !== executeIdRef.current) {
-                    throw new Error('Superseded by newer execution');
-                }
-
-                // Transform result if needed
-                const finalResult = transformResult ? transformResult(result, input) : result;
-
-                // Update state
-                setState({
-                    result: finalResult,
-                    isLoading: false,
-                    progress: 100,
-                    status: 'success',
-                    error: null,
-                    isCached: true,
-                });
-
-                log('Execution complete', { result: finalResult });
-                onSuccess?.(finalResult, input);
-
-                return finalResult;
-            } catch (error) {
-                // Check if this execute call is still the latest
-                if (executeId !== executeIdRef.current) {
-                    throw error;
-                }
-
-                const err = error as Error;
-                log('Execution failed', error);
-
-                setState((prev) => ({
-                    ...prev,
-                    isLoading: false,
-                    status: 'error',
-                    error: err,
-                }));
-
-                onError?.(err, input);
-                throw err;
-            }
-        },
-        [
-            skillType,
-            defaultOptions,
-            ensureModelLoaded,
-            bridge,
-            handleProgress,
-            transformResult,
-            validateInput,
-            onSuccess,
-            onError,
-            onStart,
-            log,
-        ]
-    );
-
-    /**
-     * Reset skill state
-     */
-    const reset = useCallback(() => {
-        log('Resetting state');
-        abortControllerRef.current?.abort();
-        setState(createInitialSkillState());
-    }, [log]);
-
-    /**
-     * Abort current execution
-     */
-    const abort = useCallback(() => {
-        log('Aborting');
-        abortControllerRef.current?.abort();
-        setState((prev) => ({
-            ...prev,
-            isLoading: false,
-            status: 'idle',
-        }));
-    }, [log]);
-
-    /**
-     * Auto-load model on mount if configured
-     */
-    useEffect(() => {
-        if (autoLoad && isInitialized && !isModelLoaded(skillType)) {
-            ensureModelLoaded().catch((error) => {
-                log('Auto-load failed', error);
-            });
-        }
-    }, [autoLoad, isInitialized, isModelLoaded, skillType, ensureModelLoaded, log]);
-
-    /**
-     * Cleanup on unmount
-     */
-    useEffect(() => {
-        return () => {
-            abortControllerRef.current?.abort();
-        };
-    }, []);
+  return useMemo(() => {
+    const isReady = model?.state === "ready";
+    const downloading = model?.state === "loading";
+    const modelError = model?.state === "error" ? model.error : null;
+    let status: SkillStatus;
+    if (downloading) status = model.progress?.status === "loading" ? "loading" : "downloading";
+    else if (running) status = "running";
+    else if (settled) status = settled;
+    else if (modelError) status = "error";
+    else status = isReady ? "ready" : "idle";
 
     return {
-        execute,
-        result: state.result,
-        isLoading: state.isLoading,
-        progress: state.progress,
-        status: state.status,
-        error: state.error,
-        isCached: state.isCached,
-        reset,
-        abort,
-        eta: state.estimatedTimeRemaining,
+      status,
+      progress: isReady ? 100 : Math.round(model?.progress?.progress ?? 0),
+      isLoading: downloading || running,
+      isReady,
+      error: error ?? modelError,
+      result,
+      load,
+      abort,
+      reset,
+      perform,
     };
+  }, [model, running, settled, error, result, load, abort, reset, perform]);
 }
-
-export default useSkill;
